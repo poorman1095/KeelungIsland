@@ -60,6 +60,7 @@
   <button id="view" title="切換平視／俯視">視角：平視</button>
   <button id="storm" title="開啟／關閉大風大浪">🌊 大風大浪：關</button>
   <button id="live" title="用 Open-Meteo 的基隆嶼即時天氣與海象決定風、浪、雲、雨（每 6 小時更新）">📡 即時海象：關</button>
+  <button id="lite" title="降低解析度與特效，手機上更順、更省電（切換後會重新載入）">⚡ 省電模式：關</button>
 </div>
 <div class="live-panel" id="livePanel" hidden></div>
 <div class="hint">拖曳旋轉視角 · 滾輪縮放<br>空白鍵 暫停／播放</div>
@@ -79,12 +80,23 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 // ---------- renderer / scene / camera ----------
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+// ---------- lite mode: phones & tablets get a lighter version automatically ----------
+// override with ?lite=1 / ?lite=0, or the 省電模式 button (remembered in this browser)
+const LITE = (() => {
+  const q = new URLSearchParams(location.search).get('lite');
+  if (q === '1') return true;
+  if (q === '0') return false;
+  try { const v = localStorage.getItem('keelung-lite'); if (v === '1') return true; if (v === '0') return false; } catch (e) {}
+  const mobileUA = navigator.userAgentData ? navigator.userAgentData.mobile : /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  const touchTablet = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 900;   // iPads report a desktop UA
+  return mobileUA || touchTablet;
+})();
+const renderer = new THREE.WebGLRenderer({ antialias: !LITE, powerPreference: LITE ? 'low-power' : 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, LITE ? 1.25 : 2));   // phones have 3× screens: the single biggest saving
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.95;
-renderer.shadowMap.enabled = true;
+renderer.shadowMap.enabled = !LITE;                    // no real-time shadows in lite mode
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.shadowMap.autoUpdate = false;   // the sun moves slowly: refresh shadows every few frames only
 let shadowTick = 0;
@@ -146,7 +158,7 @@ float vnoise(vec2 p){
 }
 float fbm(vec2 p){
   float v = 0.0, a = 0.5; mat2 m = mat2(1.6, 1.2, -1.2, 1.6);
-  for (int i = 0; i < 6; i++){ v += a * vnoise(p); p = m * p; a *= 0.5; }
+  for (int i = 0; i < ${LITE ? 4 : 6}; i++){ v += a * vnoise(p); p = m * p; a *= 0.5; }
   return v;
 }
 
@@ -266,7 +278,7 @@ const seaMat = new THREE.ShaderMaterial({
       return sqrt(F2) - sqrt(F1); }
     vec2 detailGrad(vec2 p, float dist, float S){
       vec2 g = vec2(0.0); float k = 0.16, a = 0.32, w = 1.4;
-      for (int i = 0; i < 10; i++){
+      for (int i = 0; i < ${LITE ? 5 : 10}; i++){
         float ang = float(i) * 2.39996;
         vec2 d = normalize(vec2(cos(ang), sin(ang)) + vec2(0.5, 0.35));
         g += a * k * d * cos(dot(p, d) * k + uTime * w * (1.0 + S) + float(i) * 1.7) * exp(-dist * k * 0.0025);
@@ -320,7 +332,7 @@ const seaMat = new THREE.ShaderMaterial({
     }`,
 });
 // grid packed densely around the islet (≈3–8 m) and sparse far away, so big waves have enough vertices
-const seaGeo = new THREE.PlaneGeometry(2, 2, 512, 512);
+const seaGeo = new THREE.PlaneGeometry(2, 2, LITE ? 256 : 512, LITE ? 256 : 512);
 {
   const pos = seaGeo.attributes.position, f = (v) => Math.sign(v) * (0.06 * Math.abs(v) + 0.94 * Math.abs(v) ** 3) * 12000;
   for (let i = 0; i < pos.count; i++) pos.setXY(i, f(pos.getX(i)), f(pos.getY(i)));
@@ -785,9 +797,10 @@ const puffMat = new THREE.ShaderMaterial({
       vec3 toC = cameraPosition - vW; float dist = length(toC); vec3 V = toC / dist;
       // fine fluffy detail: bump the normal with a small-scale noise gradient
       vec3 q = vW * (4.0 / vR) + vec3(uTime * 0.04, 0.0, 0.0);
-      float e = 0.35, b0 = pF(q);
+      float b0 = pF(q);
+      ${LITE ? 'vec3 n = normalize(vN);' : `float e = 0.35;
       vec3 grad = vec3(pF(q + vec3(e, 0, 0)) - b0, pF(q + vec3(0, e, 0)) - b0, pF(q + vec3(0, 0, e)) - b0) / e;
-      vec3 n = normalize(normalize(vN) - grad * 0.55);
+      vec3 n = normalize(normalize(vN) - grad * 0.55);`}
       float wrap = dot(n, uSunDir) * 0.5 + 0.5;
       float k = mix(0.5, smoothstep(0.15, 0.95, wrap), uSunVis);
       vec3 col = mix(uCloudShade, uCloudLit, k);
@@ -811,7 +824,7 @@ const puffMat = new THREE.ShaderMaterial({
 });
 const puffs = (() => {
   const r = rand(909), list = [];
-  for (let c = 0; c < 34; c++) {
+  for (let c = 0; c < (LITE ? 18 : 34); c++) {
     const ang = r() * Math.PI * 2, dist = 2300 + r() * 4500;
     const cx = Math.cos(ang) * dist, cz = Math.sin(ang) * dist;
     const R = 140 + r() * 220, base = 90 + r() * 240;
@@ -835,7 +848,7 @@ const puffs = (() => {
       place(u, (r() < 0.5 ? -1 : 1) * wid * (0.25 + 0.2 * r()), base + rad * 0.6 + r() * R * 0.4 * prof(u), rad);
     }
   }
-  const geo = new THREE.IcosahedronGeometry(1, 3);
+  const geo = new THREE.IcosahedronGeometry(1, LITE ? 2 : 3);
   const aBase = new Float32Array(list.length);
   const mesh = new THREE.InstancedMesh(geo, puffMat, list.length);
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), ps = new THREE.Vector3();
@@ -886,7 +899,7 @@ function toyColor(smp, y, ny, x, z, c) {
     c.lerp(TOY.lip, (1 - smooth(0.6, 0.8, ny)) * 0.5);
   }
 }
-const toyIslet = makeTerrain({ w: 350, d: 250, segW: 233, segD: 167, cx: -8, heightFn: toyHeight, colorFn: toyColor });
+const toyIslet = makeTerrain({ w: 350, d: 250, segW: LITE ? 140 : 233, segD: LITE ? 100 : 167, cx: -8, heightFn: toyHeight, colorFn: toyColor });
 toyIslet.material.roughness = 0.95;
 toyIslet.castShadow = toyIslet.receiveShadow = true;
 toyIslet.position.copy(ISLAND_POS);
@@ -960,8 +973,9 @@ toyWorld.add(toyStack);
       add(leafGeo, lm, G.clone().multiply(mat4(topX + Math.cos(a) * 3.6, H - 0.3, Math.sin(a) * 3.6, 0, -a, -0.35, 4.6, 0.35, 1.3)));
     }
   }
+  const MAX_PALMS = LITE ? 24 : 38, MAX_BUSHES = LITE ? 80 : 150;
   let palms = 0, bushes = 0, rocks = 0;
-  for (let k = 0; k < 4000 && (palms < 38 || bushes < 150 || rocks < 28); k++) {
+  for (let k = 0; k < 4000 && (palms < MAX_PALMS || bushes < MAX_BUSHES || rocks < 28); k++) {
     const x = -170 + r() * 320, z = -110 + r() * 220;
     const smp = toyHeight(x, z);
     if (smp.h < 0.8) continue;
@@ -973,15 +987,15 @@ toyWorld.add(toyStack);
       if (rocks < 28 && r() < 0.35) {
         const sc = 1.8 + r() * 3.5;
         add(rockGeo, rockMat, mat4(x, h + sc * 0.3, z, 0, r() * 6, 0, sc * 1.3, sc * 0.8, sc)); rocks++;
-      } else if (palms < 38 && r() < 0.3) { palm(x, h, z, 0.8 + r() * 0.4); palms++; }
-    } else if (bushes < 150 && r() < 0.6) {
+      } else if (palms < MAX_PALMS && r() < 0.3) { palm(x, h, z, 0.8 + r() * 0.4); palms++; }
+    } else if (bushes < MAX_BUSHES && r() < 0.6) {
       const bm = bushMats[Math.floor(r() * bushMats.length)];
       for (let j = 0; j < 3; j++) {
         const sc = 2 + r() * 2.2;
         add(bushGeo, bm, mat4(x + (r() - 0.5) * 4, h + sc * 0.5, z + (r() - 0.5) * 4, 0, r() * 6, 0, sc, sc * 0.8, sc));
       }
       bushes++;
-    } else if (palms < 38 && r() < 0.25) { palm(x, h, z, 0.9 + r() * 0.5); palms++; }
+    } else if (palms < MAX_PALMS && r() < 0.25) { palm(x, h, z, 0.9 + r() * 0.5); palms++; }
   }
   for (const [x, z, w, hgt] of SHORE_ROCKS) {                           // smooth boulders out in the water
     add(rockGeo, rockMat, mat4(x, hgt * 0.15, z, 0, r() * 6, 0, w * 0.9, hgt * 0.7 + 1.5, w * 0.8));
@@ -1129,7 +1143,7 @@ function samplePalette(h) {
 
 // ---------- rain (only during storms): streaks in a box that follows the camera ----------
 const rain = (() => {
-  const N = 5000, seed = new Float32Array(N * 2 * 3), end = new Float32Array(N * 2);
+  const N = LITE ? 1800 : 5000, seed = new Float32Array(N * 2 * 3), end = new Float32Array(N * 2);
   for (let i = 0; i < N; i++) {
     const a = Math.random(), b = Math.random(), c = Math.random();
     for (let k = 0; k < 2; k++) { seed.set([a, b, c], (i * 2 + k) * 3); end[i * 2 + k] = k; }
@@ -1205,7 +1219,7 @@ function updateDay() {
   sunLight.position.copy(sun).multiplyScalar(2000).add(ISLAND_POS);
   sunLight.color.copy(U.uSunColor.value);
   sunLight.intensity = 3.2 * smooth(-0.04, 0.2, sy) * (1 - 0.65 * U.uOvercast.value) * (1 - 0.55 * U.uStorm.value);
-  const wantShadow = sy > -0.02;
+  const wantShadow = !LITE && sy > -0.02;
   if (sunLight.castShadow !== wantShadow) { sunLight.castShadow = wantShadow; renderer.shadowMap.needsUpdate = true; }
   if (wantShadow && (shadowTick++ % 10 === 0)) renderer.shadowMap.needsUpdate = true;
   moonLight.position.copy(U.uMoonDir.value).multiplyScalar(2000).add(ISLAND_POS);
@@ -1268,6 +1282,12 @@ addEventListener('resize', () => {
 renderer.toneMappingExposure = 1.0;
 setHighView(true);
 liveBtn.addEventListener('click', () => setLive(!liveMode));
+const liteBtn = document.getElementById('lite');
+liteBtn.textContent = LITE ? '⚡ 省電模式：開' : '⚡ 省電模式：關';
+liteBtn.addEventListener('click', () => {
+  try { localStorage.setItem('keelung-lite', LITE ? '0' : '1'); } catch (e) {}
+  const u = new URL(location.href); u.searchParams.delete('lite'); location.href = u.toString();   // geometry & renderer are built at load
+});
 {
   let on = new URLSearchParams(location.search).get('live');
   if (on === null) { try { on = localStorage.getItem('keelung-live'); } catch (e) {} }
@@ -1280,7 +1300,10 @@ addEventListener('visibilitychange', () => {   // a tab left asleep for hours ca
 // ---------- loop ----------
 const clock = new THREE.Clock();
 const _rainFwd = new THREE.Vector3();
-renderer.setAnimationLoop(() => {
+let lastFrame = 0;
+renderer.setAnimationLoop((now) => {
+  if (LITE && now - lastFrame < 1000 / 30 - 2) return;
+  lastFrame = now;
   const dt = Math.min(clock.getDelta(), 0.1);
   U.uTime.value += dt;
   if (liveMode) hours = taipeiHours();             // live mode follows the real clock in Taiwan
