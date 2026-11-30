@@ -61,6 +61,7 @@
   <button id="storm" title="開啟／關閉大風大浪">🌊 大風大浪：關</button>
   <button id="live" title="用 Open-Meteo 的基隆嶼即時天氣與海象決定風、浪、雲、雨（每 6 小時更新）">📡 即時海象：關</button>
   <button id="lite" title="降低解析度與特效，手機上更順、更省電（切換後會重新載入）">⚡ 省電模式：關</button>
+  <button id="sound" title="依風速、浪高、雨量即時合成的風聲、浪聲、雨聲與雷聲">🔇 聲音：關</button>
 </div>
 <div class="live-panel" id="livePanel" hidden></div>
 <div class="hint">拖曳旋轉視角 · 滾輪縮放<br>空白鍵 暫停／播放</div>
@@ -1184,12 +1185,82 @@ let thunder = 0, fogK = 1;       // set by the weather (simulated or live)
 function updateLightning(dt) {
   const S = thunder;
   nextFlash -= dt;
-  if (S > 0.3 && nextFlash <= 0) { flashT = 0.55; nextFlash = 2.5 + Math.random() * 7 / S; }
+  if (S > 0.3 && nextFlash <= 0) { flashT = 0.55; nextFlash = 2.5 + Math.random() * 7 / S; onThunder(S); }
   if (flashT > 0) {
     flashT -= dt;
     const k = Math.max(flashT, 0) / 0.55;
     U.uFlash.value = k * k * (0.55 + 0.45 * Math.abs(Math.sin(flashT * 70))) * S;
   } else U.uFlash.value = 0;
+}
+
+
+// ---------- sound: wind, waves, rain & thunder, synthesised live with Web Audio (no audio files) ----------
+// Loudness and colour follow the same values that drive the visuals: uGale (wind), uStorm (sea state), uRain.
+const sound = { ctx: null, on: false, phase: 0, gust: 0.5, gustTarget: 0.5, gustT: 0 };
+function initAudio() {
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const len = ctx.sampleRate * 3, buf = ctx.createBuffer(1, len, ctx.sampleRate), data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+  const noise = () => { const n = ctx.createBufferSource(); n.buffer = buf; n.loop = true; n.start(0, Math.random() * 2.5); return n; };
+  const filt = (type, f, q = 0.7) => { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; return b; };
+  const gain = (v = 0) => { const g = ctx.createGain(); g.gain.value = v; return g; };
+  const master = gain(0);
+  master.connect(ctx.destination);
+  const layer = (...nodes) => { let n = noise(); for (const x of nodes) { n.connect(x); n = x; } n.connect(master); };
+  const windBP = filt('bandpass', 500, 0.8), windG = gain();    // whistling hiss that rises with gusts
+  const windLowG = gain();                                       // deep roar in a gale
+  const waveLP = filt('lowpass', 600), waveG = gain();           // each wave swelling & breaking
+  const surfG = gain();                                          // heavy surf rumble
+  const rainHP = filt('highpass', 2800), rainG = gain();         // rain hiss
+  layer(windBP, windG);
+  layer(filt('lowpass', 180), windLowG);
+  layer(waveLP, waveG);
+  layer(filt('lowpass', 110), surfG);
+  layer(rainHP, rainG);
+  Object.assign(sound, { ctx, master, noise, filt, windBP, windG, windLowG, waveLP, waveG, surfG, rainG });
+}
+function onThunder(S) {                    // a rumble that arrives a moment after the flash
+  if (!sound.on || !sound.ctx) return;
+  const { ctx, master, noise, filt } = sound;
+  const t0 = ctx.currentTime + 0.3 + Math.random() * 1.8, tail = 4 + Math.random() * 2;
+  const src = noise(), lp = filt('lowpass', 160 + Math.random() * 200), g = ctx.createGain();
+  g.gain.value = 0;
+  g.gain.setValueAtTime(0, t0);
+  g.gain.linearRampToValueAtTime(0.9 * S, t0 + 0.08);
+  g.gain.exponentialRampToValueAtTime(0.25 * S + 0.001, t0 + 0.8);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + tail);
+  src.connect(lp); lp.connect(g); g.connect(master);
+  src.stop(t0 + tail + 0.5);
+}
+function updateAudio(dt) {
+  if (!sound.on || !sound.ctx) return;
+  const s = sound, t = s.ctx.currentTime;
+  const gale = U.uGale.value, storm = U.uStorm.value, rainV = U.uRain.value;
+  s.gustT -= dt;
+  if (s.gustT <= 0) { s.gustTarget = Math.random(); s.gustT = 1.5 + Math.random() * 2.5; }
+  s.gust += (s.gustTarget - s.gust) * Math.min(dt * 0.8, 1);
+  s.windG.gain.setTargetAtTime((0.015 + 0.25 * gale * (0.6 + 0.6 * s.gust)), t, 0.25);
+  s.windBP.frequency.setTargetAtTime(350 + 500 * gale + 450 * s.gust * gale, t, 0.25);
+  s.windLowG.gain.setTargetAtTime(0.35 * gale * gale * (0.5 + s.gust), t, 0.25);
+  const period = liveMode && live.data ? Math.max(liveNow.wp || 6, 3) : 6 + 4 * storm;   // seconds per wave
+  s.phase = (s.phase + dt / period) % 1;
+  const swell = Math.pow(0.5 + 0.5 * Math.sin(s.phase * Math.PI * 2), 3);
+  const sea = 0.15 + 0.85 * storm;
+  s.waveG.gain.setTargetAtTime((0.08 + 0.35 * swell) * sea, t, 0.15);
+  s.waveLP.frequency.setTargetAtTime(400 + 900 * storm + 500 * swell, t, 0.15);
+  s.surfG.gain.setTargetAtTime((0.05 + 0.6 * storm) * (0.5 + 0.5 * swell), t, 0.2);
+  s.rainG.gain.setTargetAtTime(0.25 * rainV, t, 0.25);
+}
+async function setSound(on) {
+  if (on && !sound.ctx) initAudio();
+  sound.on = on;
+  if (sound.ctx) {
+    if (on) await sound.ctx.resume();
+    sound.master.gain.setTargetAtTime(on ? 0.7 : 0, sound.ctx.currentTime, 0.4);   // fade in / out
+    if (!on) setTimeout(() => { if (!sound.on) sound.ctx.suspend(); }, 1500);
+  }
+  soundBtn.textContent = on ? '🔊 聲音：開' : '🔇 聲音：關';
+  try { localStorage.setItem('keelung-sound', on ? '1' : '0'); } catch (e) {}
 }
 
 // ---------- time of day ----------
@@ -1282,6 +1353,22 @@ addEventListener('resize', () => {
 renderer.toneMappingExposure = 1.0;
 setHighView(true);
 liveBtn.addEventListener('click', () => setLive(!liveMode));
+const soundBtn = document.getElementById('sound');
+soundBtn.addEventListener('click', () => setSound(!sound.on));
+{
+  // browsers only allow sound after a tap/click: if it was on last time, turn it back on at the first interaction
+  let was = null; try { was = localStorage.getItem('keelung-sound'); } catch (e) {}
+  if (was === '1') {
+    soundBtn.textContent = '🔇 聲音：點畫面開啟';
+    const resumeOnce = (e) => { if (e.target !== soundBtn && !sound.on) setSound(true); removeEventListener('pointerdown', resumeOnce); removeEventListener('keydown', resumeOnce); };
+    addEventListener('pointerdown', resumeOnce); addEventListener('keydown', resumeOnce);
+  }
+}
+addEventListener('visibilitychange', () => {   // stay quiet while the tab is in the background
+  if (!sound.ctx) return;
+  if (document.visibilityState === 'hidden') sound.ctx.suspend();
+  else if (sound.on) sound.ctx.resume();
+});
 const liteBtn = document.getElementById('lite');
 liteBtn.textContent = LITE ? '⚡ 省電模式：開' : '⚡ 省電模式：關';
 liteBtn.addEventListener('click', () => {
@@ -1313,6 +1400,7 @@ renderer.setAnimationLoop((now) => {
   }
   updateWeather(dayNum * 24 + hours, dt);
   updateLightning(dt);
+  updateAudio(dt);
   updateDay();
   sky.position.copy(camera.position);
   rain.visible = U.uRain.value > 0.02;
