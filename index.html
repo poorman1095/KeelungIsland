@@ -1,0 +1,1306 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>基隆嶼 3D</title>
+<style>
+  :root {
+    --panel-bg: rgba(10, 14, 28, 0.45);
+    --panel-border: rgba(255, 255, 255, 0.14);
+    --text: #f4efe6;
+    --muted: rgba(244, 239, 230, 0.65);
+    --accent: #ffb25e;
+  }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #05070e; color: var(--text);
+    font-family: "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; }
+  canvas { display: block; touch-action: none; }
+  .title { position: fixed; top: 20px; left: 20px; pointer-events: none; text-shadow: 0 2px 12px rgba(0,0,0,.6), 0 0 2px rgba(0,0,0,.4); }
+  .title h1 { margin: 0; font-size: clamp(26px, 4vw, 40px); font-weight: 600; letter-spacing: .12em; }
+  .title p { margin: 4px 0 0; font-size: 13px; letter-spacing: .2em; color: var(--muted); text-transform: uppercase; }
+  .panel { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+    width: min(560px, calc(100vw - 32px)); box-sizing: border-box;
+    display: flex; align-items: center; gap: 14px; padding: 12px 16px;
+    background: var(--panel-bg); border: 1px solid var(--panel-border); border-radius: 14px;
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+  .clock { font-variant-numeric: tabular-nums; font-size: 20px; min-width: 62px; }
+  button, select { font: inherit; color: var(--text); background: rgba(255,255,255,.08);
+    border: 1px solid var(--panel-border); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+  button:hover, select:hover { background: rgba(255,255,255,.16); }
+  select option { color: #111; }
+  input[type=range] { flex: 1; min-width: 0; accent-color: var(--accent); }
+  .weather { position: fixed; top: 104px; left: 20px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    max-width: calc(100vw - 40px); font-size: 14px; text-shadow: 0 2px 10px rgba(0,0,0,.5); }
+  .weather span { margin-right: 4px; letter-spacing: .05em; padding: 4px 10px; border-radius: 8px; background: var(--panel-bg);
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+  .weather button, .weather select { font-size: 13px; padding: 4px 10px; background: var(--panel-bg); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+  .live-panel { position: fixed; top: 148px; left: 20px; max-width: min(460px, calc(100vw - 40px)); font-size: 13px; line-height: 1.65;
+    padding: 8px 12px; border-radius: 10px; background: var(--panel-bg); border: 1px solid var(--panel-border);
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); text-shadow: 0 1px 6px rgba(0,0,0,.4); }
+  .live-panel small { color: var(--muted); }
+  .live-panel a { color: var(--accent); }
+  button:disabled, select:disabled, input:disabled { opacity: .45; cursor: not-allowed; }
+  @media (max-width: 520px) { .live-panel { top: auto; bottom: 96px; } }
+  .hint { position: fixed; right: 20px; top: 24px; font-size: 12px; color: var(--muted); pointer-events: none; text-align: right; }
+  @media (max-width: 520px) { .hint { display: none; } .panel { gap: 8px; padding: 10px 12px; } .clock { font-size: 17px; min-width: 52px; } }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div class="title"><h1>基隆嶼</h1><p>Keelung Islet · 3D</p></div>
+<div class="weather">
+  <span id="weather">第 1 天 · 清晨</span>
+  <button id="nextDay" title="不等 15 分鐘，直接換成下一個天氣">下一個天氣 ⏭</button>
+  <button id="reroll" title="重新產生整組天氣">換天氣 🎲</button>
+  <button id="view" title="切換平視／俯視">視角：平視</button>
+  <button id="storm" title="開啟／關閉大風大浪">🌊 大風大浪：關</button>
+  <button id="live" title="用 Open-Meteo 的基隆嶼即時天氣與海象決定風、浪、雲、雨（每 6 小時更新）">📡 即時海象：關</button>
+</div>
+<div class="live-panel" id="livePanel" hidden></div>
+<div class="hint">拖曳旋轉視角 · 滾輪縮放<br>空白鍵 暫停／播放</div>
+<div class="panel">
+  <span class="clock" id="clock">05:30</span>
+  <input type="range" id="time" min="0" max="24" step="0.01" value="5.5" aria-label="時間" />
+  <button id="play" aria-label="暫停">❚❚</button>
+  <select id="speed" aria-label="速度">
+    <option value="240">慢</option>
+    <option value="120" selected>中</option>
+    <option value="40">快</option>
+  </select>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ---------- renderer / scene / camera ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.95;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = false;   // the sun moves slowly: refresh shadows every few frames only
+let shadowTick = 0;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x000000, 0.00035);
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.5, 60000);
+const ISLAND_POS = new THREE.Vector3(40, 0, -720);
+camera.position.set(-30, 16, -290);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(ISLAND_POS.x, 24, ISLAND_POS.z);
+controls.enablePan = false;
+controls.enableDamping = true;
+controls.minDistance = 200;
+controls.maxDistance = 1400;
+controls.minPolarAngle = 1.1;
+controls.maxPolarAngle = Math.PI / 2 - 0.015;
+controls.update();
+
+// ---------- shared uniforms ----------
+const U = {
+  uTime: { value: 0 },
+  uSunDir: { value: new THREE.Vector3() },
+  uMoonDir: { value: new THREE.Vector3() },
+  uZenith: { value: new THREE.Color() },
+  uHorizon: { value: new THREE.Color() },
+  uSunColor: { value: new THREE.Color() },
+  uCloudLit: { value: new THREE.Color() },
+  uCloudShade: { value: new THREE.Color() },
+  uWater: { value: new THREE.Color() },
+  uSunVis: { value: 0 },
+  uMoonVis: { value: 0 },
+  uNight: { value: 0 },
+  uGlow: { value: 0 },
+  uOvercast: { value: 0 },
+  uStorm: { value: 0 },        // 0 = calm … 1 = full gale
+  uWind: { value: new THREE.Vector2(1, 0) },
+  uFlash: { value: 0 },        // lightning
+  uWaveDir: { value: new THREE.Vector2(1, 0) },   // direction the swell travels toward
+  uWaveLen: { value: 1 },      // wavelength scale (from the wave period)
+  uGale: { value: 0 },         // wind strength 0…1 (tree sway, foam streaks, slanted rain)
+  uRain: { value: 0 },         // rain intensity 0…1
+  uShore: { value: null },     // distance-to-shore map (built once the islands exist)
+  uShoreRect: { value: new THREE.Vector4(0, 0, 1, 1) },
+};
+
+const GLSL_COMMON = /* glsl */`
+uniform float uTime, uSunVis, uMoonVis, uNight, uGlow, uOvercast, uFlash;
+uniform vec3 uSunDir, uMoonDir, uZenith, uHorizon, uSunColor, uCloudLit, uCloudShade, uWater;
+
+float hash2(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float hash3(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+float vnoise(vec2 p){
+  vec2 i = floor(p), f = fract(p); vec2 u = f*f*(3.0-2.0*f);
+  return mix(mix(hash2(i), hash2(i+vec2(1,0)), u.x), mix(hash2(i+vec2(0,1)), hash2(i+vec2(1,1)), u.x), u.y);
+}
+float fbm(vec2 p){
+  float v = 0.0, a = 0.5; mat2 m = mat2(1.6, 1.2, -1.2, 1.6);
+  for (int i = 0; i < 6; i++){ v += a * vnoise(p); p = m * p; a *= 0.5; }
+  return v;
+}
+
+// Sky radiance in a direction (no sun/moon disks)
+vec3 skyCol(vec3 d){
+  float y = max(d.y, 0.0);
+  vec3 col = mix(uHorizon, uZenith, pow(y, 0.45));
+  vec2 dh = normalize(d.xz + 1e-5), sh = normalize(uSunDir.xz + 1e-5);
+  float az = max(dot(dh, sh), 0.0);
+  col += uSunColor * exp(-y * 5.0) * pow(az, 3.0) * uGlow * 1.1;
+  float sd = max(dot(d, uSunDir), 0.0);
+  col += uSunColor * (pow(sd, 10.0) * 0.4 + pow(sd, 180.0) * 1.6) * uSunVis;
+  float md = max(dot(d, uMoonDir), 0.0);
+  col += vec3(0.55, 0.65, 0.9) * pow(md, 60.0) * 0.12 * uMoonVis;
+  float lum = dot(col, vec3(0.3, 0.55, 0.15));
+  col = mix(col, vec3(lum) * vec3(0.92, 0.95, 1.0) * 0.8, uOvercast * 0.75);   // grey, flat sky on overcast days
+  col += vec3(0.7, 0.75, 0.9) * uFlash * (0.6 + 0.4 * y);                          // lightning
+  return col;
+}
+`;
+
+// ---------- sky dome ----------
+const skyMat = new THREE.ShaderMaterial({
+  uniforms: U, side: THREE.BackSide, depthWrite: false, fog: false,
+  vertexShader: /* glsl */`
+    varying vec3 vDir;
+    void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: GLSL_COMMON + /* glsl */`
+    varying vec3 vDir;
+    void main(){
+      vec3 d = normalize(vDir);
+      vec3 col = skyCol(d);
+      // stars
+      vec3 p = d * 260.0; vec3 id = floor(p); float h = hash3(id);
+      float star = step(0.9965, h) * smoothstep(0.32, 0.0, length(fract(p) - 0.5));
+      star *= 0.6 + 0.4 * sin(uTime * (2.0 + h * 6.0) + h * 40.0);
+      col += vec3(0.9, 0.93, 1.0) * star * uNight * smoothstep(0.0, 0.15, d.y) * 3.0;
+      // sun disk
+      float sd = dot(d, uSunDir);
+      vec3 sunDisk = mix(vec3(1.0, 0.45, 0.12), vec3(1.0, 0.95, 0.85), smoothstep(0.0, 0.35, uSunDir.y));
+      col += sunDisk * smoothstep(0.99955, 0.99972, sd) * 40.0 * uSunVis * (1.0 - 0.9 * uOvercast);
+      // moon disk (lit by sun direction, with mottling)
+      float md = dot(d, uMoonDir);
+      const float cosR = 0.99965; float sinR = sqrt(1.0 - cosR * cosR);
+      if (md > cosR - 0.00005){
+        vec3 v = d - uMoonDir * md; float r = length(v) / sinR;
+        vec3 n = v / sinR - uMoonDir * sqrt(max(1.0 - r * r, 0.0));
+        float lit = max(dot(n, -uSunDir), 0.0) * 0.9 + 0.1;
+        vec2 uv = vec2(dot(v, normalize(cross(uMoonDir, vec3(0,1,0)))), v.y) / sinR;
+        float mott = 0.78 + 0.22 * fbm(uv * 3.0 + 4.0);
+        float edge = smoothstep(1.0, 0.92, r);
+        col = mix(col, vec3(1.0, 0.97, 0.9) * 2.2 * lit * mott, edge * uMoonVis);
+      }
+      gl_FragColor = vec4(col, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`,
+});
+const sky = new THREE.Mesh(new THREE.SphereGeometry(25000, 64, 32), skyMat);
+sky.renderOrder = -10;
+sky.frustumCulled = false;
+scene.add(sky);
+
+// ---------- sea: cartoon water, with big storm waves ----------
+const SEA_COMMON = /* glsl */`
+uniform float uStorm, uWaveLen, uGale; uniform vec2 uWind, uWaveDir;
+uniform sampler2D uShore; uniform vec4 uShoreRect;
+vec2 shoreM(vec2 w){                      // metres to the nearest land (x = rocky islet, y = beach line)
+  vec2 uv = (w - uShoreRect.xy) / uShoreRect.zw;
+  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return vec2(255.0);
+  return texture2D(uShore, uv).rg * 255.0; }
+vec2 rot2(vec2 v, float a){ float c = cos(a), s = sin(a); return vec2(c * v.x - s * v.y, s * v.x + c * v.y); }
+`;
+const seaMat = new THREE.ShaderMaterial({
+  uniforms: U, fog: false,
+  vertexShader: /* glsl */`
+    uniform float uTime;
+    ` + SEA_COMMON + /* glsl */`
+    varying vec3 vWorld; varying vec2 vGrad; varying float vCrest;
+    void sWave(vec2 p, vec2 dir, float wl, float A, float Q, float off, inout float h, inout vec2 g, inout vec2 d, inout float crest){
+      float k = 6.2831 / wl; float w = sqrt(9.8 * k) * 0.85; float ph = k * dot(dir, p) - w * uTime + off;
+      float s = sin(ph), c = cos(ph);
+      h += A * s; g += A * k * dir * c; d += Q * A * dir * c;          // Gerstner: points bunch up into sharp crests
+      crest += smoothstep(0.55, 1.0, s) * A;
+    }
+    void main(){
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vec2 p = wp.xz;
+      float h = 0.0, crest = 0.0; vec2 g = vec2(0.0), d = vec2(0.0);
+      float a1 = dot(p, vec2(0.8, 0.6)) * 0.045 + uTime * 0.9;  h += 0.9 * sin(a1); g += 0.9 * 0.045 * vec2(0.8, 0.6) * cos(a1);
+      float a2 = dot(p, vec2(-0.5, 0.866)) * 0.07 + uTime * 1.2; h += 0.6 * sin(a2); g += 0.6 * 0.07 * vec2(-0.5, 0.866) * cos(a2);
+      float S = uStorm;
+      if (S > 0.01) {
+        vec2 wd = normalize(uWaveDir + vec2(1e-4, 0.0));
+        float nearI = 1.0 - smoothstep(500.0, 1500.0, length(p - vec2(40.0, -720.0)));   // short choppy waves only near the islet
+        float L = uWaveLen;
+        sWave(p, rot2(wd, -0.30), 150.0 * L, 5.5 * S, 0.65, 0.0, h, g, d, crest);
+        sWave(p, rot2(wd,  0.25),  95.0 * L, 3.2 * S, 0.60, 1.3, h, g, d, crest);
+        sWave(p, rot2(wd, -0.08),  62.0 * L, 1.8 * S * nearI, 0.55, 2.1, h, g, d, crest);
+        sWave(p, rot2(wd,  0.50),  40.0 * L, 0.9 * S * nearI, 0.50, 4.0, h, g, d, crest);
+      }
+      float damp = smoothstep(1.0, 40.0, shoreM(p).y);                 // waves calm down right at the beach
+      wp.xz += d * damp; wp.y += h * damp;
+      vGrad = g * damp; vCrest = crest / max(11.4 * S, 0.001) * damp;
+      vWorld = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: GLSL_COMMON + SEA_COMMON + /* glsl */`
+    varying vec3 vWorld; varying vec2 vGrad; varying float vCrest;
+    vec2 h22(vec2 p){ p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3))); return fract(sin(p) * 43758.5453); }
+    float voro(vec2 x){                       // F2 - F1: thin bright lines between cells, like light on a pool floor
+      vec2 n = floor(x), f = fract(x); float F1 = 8.0, F2 = 8.0;
+      for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++){
+        vec2 g = vec2(float(i), float(j)); vec2 o = h22(n + g); o = 0.5 + 0.5 * sin(uTime * 0.6 + 6.2831 * o);
+        vec2 r = g + o - f; float d = dot(r, r);
+        if (d < F1){ F2 = F1; F1 = d; } else if (d < F2){ F2 = d; } }
+      return sqrt(F2) - sqrt(F1); }
+    vec2 detailGrad(vec2 p, float dist, float S){
+      vec2 g = vec2(0.0); float k = 0.16, a = 0.32, w = 1.4;
+      for (int i = 0; i < 10; i++){
+        float ang = float(i) * 2.39996;
+        vec2 d = normalize(vec2(cos(ang), sin(ang)) + vec2(0.5, 0.35));
+        g += a * k * d * cos(dot(p, d) * k + uTime * w * (1.0 + S) + float(i) * 1.7) * exp(-dist * k * 0.0025);
+        k *= 1.34; a *= 0.74; w *= 1.15;
+      }
+      return g * mix(0.45, 1.3, S); }
+    void main(){
+      vec3 toCam = cameraPosition - vWorld; float dist = length(toCam); vec3 V = toCam / dist;
+      float S = uStorm;
+      vec2 gg = vGrad + detailGrad(vWorld.xz, dist, S);
+      vec3 N = normalize(vec3(-gg.x, 1.0, -gg.y));
+      N = normalize(mix(N, vec3(0.0, 1.0, 0.0), smoothstep(1500.0, 9000.0, dist) * 0.7));
+      vec3 R = reflect(-V, N); R.y = abs(R.y);
+      float fres = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+      float m = shoreM(vWorld.xz).y;
+      float dayK = smoothstep(-0.12, 0.25, uSunDir.y);
+      vec3 base = mix(vec3(0.10, 0.58, 0.60), vec3(0.02, 0.18, 0.42), smoothstep(4.0, 95.0, m));
+      base = mix(base, vec3(0.05, 0.17, 0.20), S * 0.65);                           // stormy grey-green
+      base += vec3(0.03, 0.22, 0.18) * smoothstep(0.0, 5.0, vWorld.y) * S;         // light glowing through the crests
+      vec3 light = mix(vec3(0.05, 0.07, 0.13), mix(vec3(1.0), uSunColor * 0.5 + 0.5, uGlow * 0.7), dayK) * (1.0 - 0.35 * uOvercast);
+      light += vec3(0.6, 0.65, 0.8) * uFlash;
+      vec3 col = mix(base * light, skyCol(R), fres * 0.3);
+      vec3 L = normalize(vec3(uSunDir.x, max(uSunDir.y, 0.35), uSunDir.z));
+      col *= 0.8 + 0.35 * clamp(dot(N, L), 0.0, 1.0);                               // big waves get lit & shaded faces
+      if (dist < 1300.0 && S < 0.95) {         // calm-weather light-pattern lines, near the camera only
+        vec2 wq = vWorld.xz * 0.035 + (vec2(fbm(vWorld.xz * 0.006 + uTime * 0.03), fbm(vWorld.xz * 0.006 + 7.3)) - 0.5) * 2.2;
+        float lines = smoothstep(0.045, 0.0, voro(wq + vec2(uTime * 0.04, uTime * 0.025)));
+        lines *= smoothstep(0.38, 0.62, fbm(vWorld.xz * 0.009 + vec2(uTime * 0.02, -uTime * 0.015)));
+        lines *= (1.0 - smoothstep(250.0, 1300.0, dist)) * (1.0 - S);
+        col += vec3(0.8, 0.95, 1.0) * lines * (0.06 + 0.24 * dayK) * mix(1.0, 1.7, smoothstep(80.0, 12.0, m));
+      }
+      vec3 foamCol = vec3(0.95, 0.98, 1.0) * (0.12 + 0.88 * dayK * (1.0 - 0.3 * uOvercast) + uFlash);
+      if (max(S, uGale) > 0.01) {              // whitecaps on the crests + wind-blown foam streaks
+        float n = fbm(vWorld.xz * 0.045 + uWind * uTime * 0.6);
+        float cap = smoothstep(0.42, 0.75, vCrest + (n - 0.5) * 0.7) * S;
+        vec2 ws = rot2(vWorld.xz, -atan(uWind.y, uWind.x));
+        float streak = smoothstep(0.62, 0.8, fbm(vec2(ws.x * 0.008 - uTime * 0.15, ws.y * 0.09))) * uGale * 0.45;
+        col = mix(col, foamCol, max(cap * 0.9, streak) * (1.0 - smoothstep(900.0, 2500.0, dist) * 0.6));
+      }
+      float bandC = 6.0 + S * 9.0, bandW = 2.2 + S * 4.5;                          // shore surf: bigger & faster in a storm
+      float band = smoothstep(bandW, 0.0, abs(m - bandC - (2.2 + S * 5.0) * sin(uTime * (1.1 + S * 1.4) + (vWorld.x + vWorld.z) * 0.03)));
+      float wash = smoothstep(3.0 + S * 9.0, 0.5, m);
+      col = mix(col, foamCol, max(band * 0.9, wash * 0.75));
+      col += uSunColor * pow(max(dot(R, uSunDir), 0.0), 220.0) * 2.5 * uSunVis * (1.0 - 0.85 * uOvercast);
+      col += vec3(0.75, 0.82, 1.0) * pow(max(dot(R, uMoonDir), 0.0), 300.0) * 3.0 * uMoonVis;
+      vec3 hz = skyCol(normalize(vec3(-V.x, 0.0, -V.z)));
+      col = mix(col, hz, smoothstep(0.0, 1.0, 1.0 - exp(-dist * 0.00028 * (1.0 + 1.5 * S))));
+      gl_FragColor = vec4(col, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`,
+});
+// grid packed densely around the islet (≈3–8 m) and sparse far away, so big waves have enough vertices
+const seaGeo = new THREE.PlaneGeometry(2, 2, 512, 512);
+{
+  const pos = seaGeo.attributes.position, f = (v) => Math.sign(v) * (0.06 * Math.abs(v) + 0.94 * Math.abs(v) ** 3) * 12000;
+  for (let i = 0; i < pos.count; i++) pos.setXY(i, f(pos.getX(i)), f(pos.getY(i)));
+}
+seaGeo.rotateX(-Math.PI / 2);
+const sea = new THREE.Mesh(seaGeo, seaMat);
+sea.position.set(ISLAND_POS.x, 0, ISLAND_POS.z);
+sea.frustumCulled = false;
+scene.add(sea);
+
+// ---------- clouds (two drifting layers, cross-fading between weather states) ----------
+function makeClouds({ size }) {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { ...U,
+      uScaleA: { value: 0.0005 }, uScaleB: { value: 0.0005 }, uStretchA: { value: 0.4 }, uStretchB: { value: 0.4 },
+      uCovA: { value: 0.6 }, uCovB: { value: 0.6 }, uMix: { value: 0 },
+      uOpacity: { value: 0.8 }, uThick: { value: 1 }, uOffset: { value: new THREE.Vector2() } },
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: false,
+    vertexShader: /* glsl */`
+      varying vec3 vWorld;
+      void main(){ vec4 wp = modelMatrix * vec4(position, 1.0); vWorld = wp.xyz; gl_Position = projectionMatrix * viewMatrix * wp; }`,
+    fragmentShader: GLSL_COMMON + /* glsl */`
+      uniform float uScaleA, uScaleB, uStretchA, uStretchB, uCovA, uCovB, uMix, uOpacity, uThick;
+      uniform vec2 uOffset;
+      varying vec3 vWorld;
+      float cloudNoise(vec2 xz, float scale, float stretch){
+        vec2 p = mat2(0.82, -0.57, 0.57, 0.82) * (xz * scale); p.x *= stretch;
+        p += uOffset;
+        float warp = fbm(p * 0.6 + vec2(uTime * 0.004, 0.0));
+        return fbm(p + warp * 0.9);
+      }
+      void main(){
+        vec3 toP = vWorld - cameraPosition; float dist = length(toP); vec3 V = toP / dist;
+        float dens = 0.0, thick = 0.0;
+        if (uMix < 0.999) {
+          float n = cloudNoise(vWorld.xz, uScaleA, uStretchA);
+          dens += smoothstep(uCovA, uCovA + 0.22, n) * (1.0 - uMix);
+          thick += smoothstep(uCovA + 0.05, uCovA + 0.5, n) * (1.0 - uMix);
+        }
+        if (uMix > 0.001) {
+          float n = cloudNoise(vWorld.xz, uScaleB, uStretchB);
+          dens += smoothstep(uCovB, uCovB + 0.22, n) * uMix;
+          thick += smoothstep(uCovB + 0.05, uCovB + 0.5, n) * uMix;
+        }
+        if (dens < 0.005) discard;
+        thick = clamp(thick * uThick, 0.0, 1.0);
+        vec3 col = mix(uCloudLit * (1.0 - 0.35 * uOvercast), uCloudShade * (1.0 - 0.3 * uOvercast), thick * 0.85);
+        float fwd = pow(max(dot(V, uSunDir), 0.0), 5.0);
+        col += uSunColor * fwd * (1.3 - thick) * 1.6 * uSunVis * (1.0 - 0.6 * uOvercast);  // silver lining toward the sun
+        col += uSunColor * (1.0 - thick) * uGlow * 0.6;                                      // glowing fringes at dawn / dusk
+        float mw = pow(max(dot(V, uMoonDir), 0.0), 8.0);
+        col += vec3(0.5, 0.6, 0.85) * mw * (1.0 - thick) * 0.35 * uMoonVis;
+        col += vec3(0.8, 0.85, 1.0) * uFlash * (1.0 - 0.5 * thick);
+        vec3 hz = skyCol(normalize(vec3(V.x, 0.02, V.z)));
+        col = mix(col, hz, smoothstep(3000.0, 16000.0, dist) * 0.75);
+        float a = dens * uOpacity * (1.0 - smoothstep(9000.0, 16000.0, dist));
+        gl_FragColor = vec4(col, a);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
+  const g = new THREE.PlaneGeometry(size, size, 1, 1);
+  g.rotateX(Math.PI / 2);
+  const m = new THREE.Mesh(g, mat);
+  m.position.set(0, 1000, -2000);
+  m.renderOrder = -5;
+  scene.add(m);
+  return m;
+}
+const cloudHi = makeClouds({ size: 40000 });
+const cloudLo = makeClouds({ size: 40000 });
+
+// ---------- weather: every day is different, and so are night / morning / afternoon / evening ----------
+// cov: higher = fewer clouds · scale: bigger = smaller puffs · stretch: smaller = longer streaks · y: layer altitude
+const LAYER_DEF = {
+  hi: { cov: [0.55, 0.65], scale: [0.0004, 0.0006], stretch: [0.25, 0.45], op: [0.75, 0.92], y: [1300, 1900] },
+  lo: { cov: [0.6, 0.7], scale: [0.0009, 0.0013], stretch: [0.4, 0.65], op: [0.75, 0.9], y: [800, 1050] },
+};
+const WEATHER_TYPES = [
+  { name: '晴朗', w: 3, hi: { cov: [0.76, 0.86], op: [0.35, 0.55], y: [1600, 2300] }, lo: { cov: [0.82, 0.92], op: [0.5, 0.7] }, thick: [0.5, 0.8], over: [0, 0] },
+  { name: '捲雲', w: 2, hi: { cov: [0.5, 0.58], stretch: [0.1, 0.18], op: [0.55, 0.75], y: [2000, 2600] }, lo: { cov: [0.75, 0.84] }, thick: [0.3, 0.5], over: [0, 0.05] },
+  { name: '高積雲（魚鱗天）', w: 2, hi: { cov: [0.49, 0.55], scale: [0.0015, 0.0022], stretch: [0.8, 1.0], op: [0.75, 0.9], y: [1600, 2100] }, lo: { cov: [0.72, 0.8] }, thick: [0.6, 0.9], over: [0, 0.1] },
+  { name: '晴時多雲', w: 3, hi: { cov: [0.6, 0.7] }, lo: { cov: [0.5, 0.58], stretch: [0.7, 1.0], op: [0.85, 1.0], y: [800, 1000] }, thick: [0.8, 1.1], over: [0.05, 0.15] },
+  { name: '層積雲帶', w: 2, hi: { cov: [0.49, 0.55], stretch: [0.22, 0.32] }, lo: { cov: [0.54, 0.6], stretch: [0.28, 0.4] }, thick: [0.9, 1.2], over: [0.1, 0.2] },
+  { name: '多雲', w: 2, hi: { cov: [0.4, 0.46], op: [0.85, 0.95] }, lo: { cov: [0.4, 0.46], op: [0.88, 0.98] }, thick: [1.1, 1.4], over: [0.3, 0.45], storm: [0.05, 0.15] },
+  { name: '低雲壓海', w: 1, hi: { cov: [0.5, 0.6] }, lo: { cov: [0.32, 0.4], stretch: [0.3, 0.4], op: [0.95, 1.0], y: [700, 760] }, thick: [1.3, 1.6], over: [0.5, 0.65], storm: [0.2, 0.35] },
+  { name: '陰天', w: 1, hi: { cov: [0.2, 0.28], op: [0.95, 1.0] }, lo: { cov: [0.3, 0.36], op: [0.95, 1.0], y: [700, 820] }, thick: [1.4, 1.7], over: [0.7, 0.85], storm: [0.15, 0.3] },
+  { name: '暴風雨', w: 1, hi: { cov: [0.18, 0.24], op: [0.98, 1.0] }, lo: { cov: [0.24, 0.3], op: [0.98, 1.0], y: [700, 760] }, thick: [1.6, 1.9], over: [0.88, 0.95], storm: [0.85, 1.0] },
+];
+let weatherSeed = 20261129;
+let stormMode = new URLSearchParams(location.search).get('storm') === '1';   // 大風大浪 button / ?storm=1
+const FORCE_TYPE = parseInt(new URLSearchParams(location.search).get('weather') ?? '-1', 10);   // ?weather=0..7 locks one type
+
+function mulberry(a) { return () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+function pickType(r) {
+  const total = WEATHER_TYPES.reduce((s, t) => s + t.w, 0);
+  let x = r() * total;
+  for (let i = 0; i < WEATHER_TYPES.length; i++) { x -= WEATHER_TYPES[i].w; if (x <= 0) return i; }
+  return 0;
+}
+const slotCache = new Map();
+function weatherSlot(k) {             // k = day * 4 + slot
+  const key = weatherSeed + ':' + k;
+  if (slotCache.has(key)) return slotCache.get(key);
+  const day = Math.floor(k / 4);
+  const dayType = pickType(mulberry(weatherSeed * 31 + day * 7919));       // the day's overall mood
+  const r = mulberry(weatherSeed * 17 + k * 104729);
+  const roll = r();
+  let ti = roll < 0.55 ? dayType : roll < 0.85 ? Math.min(Math.max(dayType + (r() < 0.5 ? -1 : 1), 0), WEATHER_TYPES.length - 1) : pickType(r);
+  if (FORCE_TYPE >= 0 && FORCE_TYPE < WEATHER_TYPES.length) ti = FORCE_TYPE;
+  const T = WEATHER_TYPES[ti];
+  const range = ([a, b]) => a + (b - a) * r();
+  const layer = (name) => {
+    const d = { ...LAYER_DEF[name], ...T[name] };
+    const ang = r() * Math.PI * 2, spd = T.storm && T.storm[0] > 0.5 ? 0.02 + r() * 0.02 : 0.003 + r() * 0.016;
+    return { cov: range(d.cov), scale: range(d.scale), stretch: range(d.stretch), op: range(d.op), y: range(d.y),
+             wind: [Math.cos(ang) * spd, Math.sin(ang) * spd] };
+  };
+  const s = { type: ti, name: T.name, hi: layer('hi'), lo: layer('lo'), thick: range(T.thick), over: range(T.over), storm: T.storm ? range(T.storm) : 0 };
+  slotCache.set(key, s);
+  if (slotCache.size > 64) slotCache.delete(slotCache.keys().next().value);
+  return s;
+}
+
+const lerp = (a, b, t) => a + (b - a) * t;
+// simulated weather runs on the real clock: a new weather every 15 minutes
+const SIM_SLOT_MS = 15 * 60 * 1000;
+const simStart = Date.now();
+let simSkip = 0;
+const simWeatherPos = () => (Date.now() - simStart) / SIM_SLOT_MS + simSkip;
+function skipWeather() { const p = simWeatherPos(); simSkip += Math.floor(p) + 1 - p; currentWeather = ''; }
+let currentWeather = '';
+function updateWeather(totalHours, dt) {
+  if (liveMode && live.data) {
+    applyLive(dt);
+    const label = `即時 · 基隆嶼 · ${codeName(liveNow.code)}`;
+    if (label !== currentWeather) { currentWeather = label; weatherEl.textContent = label; }
+    return;
+  }
+  const pos = simWeatherPos();                // one weather every 15 real minutes
+  const k = Math.floor(pos), f = pos - k;
+  const t = smooth(0.8, 1.0, f);             // hold ~12 min, then blend into the next one over the last ~3 min
+  const A = weatherSlot(k), B = weatherSlot(k + 1);
+  const target = stormMode ? 1 : lerp(A.storm, B.storm, t);
+  U.uStorm.value += (target - U.uStorm.value) * Math.min(dt * 0.5, 1);       // storms build up and die down gradually
+  const S = U.uStorm.value;
+  U.uWind.value.set(lerp(A.lo.wind[0], B.lo.wind[0], t), lerp(A.lo.wind[1], B.lo.wind[1], t));
+  if (U.uWind.value.lengthSq() < 1e-10) U.uWind.value.set(1, 0);
+  U.uWind.value.normalize();
+  U.uWaveDir.value.copy(U.uWind.value); U.uWaveLen.value = 1;
+  U.uGale.value = S; U.uRain.value = S * S;
+  thunder = S > 0.55 ? S : 0; fogK = 1 + 2.5 * S;
+  for (const [mesh, key] of [[cloudHi, 'hi'], [cloudLo, 'lo']]) {
+    const u = mesh.material.uniforms, a = A[key], b = B[key];
+    u.uScaleA.value = a.scale; u.uScaleB.value = b.scale;
+    u.uStretchA.value = a.stretch; u.uStretchB.value = b.stretch;
+    u.uCovA.value = a.cov; u.uCovB.value = b.cov; u.uMix.value = t;
+    u.uOpacity.value = lerp(a.op, b.op, t);
+    u.uThick.value = lerp(A.thick, B.thick, t);
+    u.uOffset.value.x += lerp(a.wind[0], b.wind[0], t) * dt;
+    u.uOffset.value.y += lerp(a.wind[1], b.wind[1], t) * dt;
+    mesh.position.y = lerp(a.y, b.y, t);
+    if (S > 0.01) {                         // a storm piles up thick, dark, fast low cloud
+      const c = key === 'lo' ? 0.26 : 0.22;
+      u.uCovA.value = lerp(u.uCovA.value, c, S * 0.9); u.uCovB.value = lerp(u.uCovB.value, c, S * 0.9);
+      u.uOpacity.value = lerp(u.uOpacity.value, 1, S); u.uThick.value = lerp(u.uThick.value, 1.8, S);
+      u.uOffset.value.addScaledVector(U.uWind.value, S * 0.03 * dt);
+      mesh.position.y = lerp(mesh.position.y, key === 'lo' ? 720 : 1300, S);
+    }
+  }
+  U.uOvercast.value = Math.max(lerp(A.over, B.over, t), 0.92 * S);
+  const covLo = lerp(lerp(A.lo.cov, B.lo.cov, t), 0.26, S);                  // puffy cumulus follow the weather too
+  puffs.mesh.count = Math.round(puffs.mesh.userData.total * Math.min(Math.max((0.92 - covLo) / 0.45, 0.12), 1) * (1 - 0.7 * S));
+  const left = Math.max(0, Math.ceil((1 - f) * SIM_SLOT_MS / 1000));
+  const label = `隨機天氣 · ${stormMode ? '大風大浪' : (t < 0.5 ? A : B).name} · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} 後換天氣`;
+  if (label !== currentWeather) { currentWeather = label; weatherEl.textContent = label; }
+}
+
+
+// ---------- live sea & weather (Open-Meteo), refreshed every 6 hours ----------
+// Scene axes: north = -z, east = +x (the west tongue points west, the default camera looks north from the Keelung side).
+const LIVE_LAT = 25.19, LIVE_LON = 121.78;
+const LIVE_REFRESH_MS = 6 * 3600 * 1000;
+let liveMode = false;
+const live = { data: null, fetchedAt: 0, error: '', timer: 0, busy: false };
+const DIRS = ['北', '北北東', '東北', '東北東', '東', '東南東', '東南', '南南東', '南', '南南西', '西南', '西南西', '西', '西北西', '西北', '北北西'];
+const dirName = (deg) => DIRS[Math.round(((deg % 360) + 360) % 360 / 22.5) % 16];
+function codeName(c) {
+  if (c === 0) return '晴'; if (c <= 2) return '晴時多雲'; if (c === 3) return '陰';
+  if (c === 45 || c === 48) return '霧'; if (c >= 51 && c <= 57) return '毛毛雨'; if (c >= 61 && c <= 67) return '雨';
+  if (c >= 71 && c <= 77) return '雪'; if (c >= 80 && c <= 82) return '陣雨'; if (c >= 95) return '雷雨'; return '—';
+}
+// "coming from" bearing (deg, clockwise from north) → unit vector the wind/waves travel toward, in scene x/z
+const towardVec = (fromDeg, out) => { const r = fromDeg * Math.PI / 180; return out.set(-Math.sin(r), Math.cos(r)); };
+const taipeiNow = () => new Date(Date.now() + 8 * 3600 * 1000);          // Taiwan is UTC+8 all year
+const taipeiHours = () => { const d = taipeiNow(); return d.getUTCHours() + d.getUTCMinutes() / 60 + d.getUTCSeconds() / 3600; };
+
+async function fetchLive() {
+  if (live.busy) return;
+  live.busy = true;
+  try {
+    const q = `latitude=${LIVE_LAT}&longitude=${LIVE_LON}&timezone=Asia%2FTaipei&past_hours=3&forecast_hours=12`;
+    const [f, m] = await Promise.all([
+      fetch(`https://api.open-meteo.com/v1/forecast?${q}&wind_speed_unit=ms&hourly=cloud_cover_low,cloud_cover_mid,cloud_cover_high,precipitation,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,visibility`).then(r => r.json()),
+      fetch(`https://marine-api.open-meteo.com/v1/marine?${q}&hourly=wave_height,wave_direction,wave_period`).then(r => r.json()),
+    ]);
+    if (f.error || m.error || !f.hourly || !m.hourly) throw new Error(f.reason || m.reason || 'no data');
+    const toMs = (t) => Date.parse(t + ':00+08:00');
+    live.data = { t: f.hourly.time.map(toMs), f: f.hourly, mt: m.hourly.time.map(toMs), m: m.hourly };
+    live.fetchedAt = Date.now(); live.error = '';
+  } catch (e) {
+    live.error = '無法取得即時資料，暫用模擬天氣';
+    if (!live.data) live.data = null;
+  } finally {
+    live.busy = false;
+    renderLivePanel(true);
+  }
+}
+// value of an hourly series at "now", linearly interpolated (angles through vectors)
+function sampleAt(times, series, now, angle = false) {
+  let i = 0;
+  while (i < times.length - 2 && times[i + 1] <= now) i++;
+  const t = Math.min(Math.max((now - times[i]) / (times[i + 1] - times[i]), 0), 1);
+  const a = series[i] ?? series[i + 1] ?? 0, b = series[i + 1] ?? a;
+  if (!angle) return a + (b - a) * t;
+  const ra = a * Math.PI / 180, rb = b * Math.PI / 180;
+  const x = Math.sin(ra) * (1 - t) + Math.sin(rb) * t, y = Math.cos(ra) * (1 - t) + Math.cos(rb) * t;
+  return (Math.atan2(x, y) * 180 / Math.PI + 360) % 360;
+}
+const liveNow = {};
+function readLive() {
+  const D = live.data, now = Date.now();
+  const F = (k, ang) => sampleAt(D.t, D.f[k], now, ang), M = (k, ang) => sampleAt(D.mt, D.m[k], now, ang);
+  let ci = 0; while (ci < D.t.length - 1 && D.t[ci + 1] <= now) ci++;
+  Object.assign(liveNow, {
+    ws: F('wind_speed_10m'), wg: F('wind_gusts_10m'), wd: F('wind_direction_10m', true),
+    low: F('cloud_cover_low'), mid: F('cloud_cover_mid'), high: F('cloud_cover_high'),
+    rain: F('precipitation'), vis: F('visibility'), code: D.f.weather_code[ci] ?? 0,
+    wh: M('wave_height'), wp: M('wave_period'), wdir: M('wave_direction', true),
+  });
+  return liveNow;
+}
+const _liveVec = new THREE.Vector2();
+function applyLive(dt) {
+  const L = readLive();
+  // waves: ~0.6 m is calm, ~4 m is a full gale sea; period → wavelength (deep water L = 1.56 T²)
+  const target = Math.min(Math.max((L.wh - 0.6) / 3.4, 0), 1);
+  U.uStorm.value += (target - U.uStorm.value) * Math.min(dt * 0.5, 1);
+  const S = U.uStorm.value;
+  U.uWaveLen.value = Math.min(Math.max(1.56 * L.wp * L.wp / 150, 0.4), 1.5);
+  towardVec(L.wdir, U.uWaveDir.value);
+  towardVec(L.wd, U.uWind.value);
+  U.uGale.value = Math.min(Math.max((Math.max(L.ws, L.wg * 0.7) - 3) / 15, 0), 1);
+  U.uRain.value = Math.min(Math.sqrt(Math.max(L.rain, 0) / 8), 1);
+  thunder = L.code >= 95 ? 0.8 : 0;
+  fogK = Math.min(Math.max(20000 / Math.max(L.vis, 500), 1), 6) + 1.5 * U.uRain.value;
+  // clouds: low cover → low layer + puffy cumulus, mid/high cover → high layer
+  const cloudSpeed = 0.003 + L.ws * 0.0012;
+  const layers = [[cloudHi, Math.max(L.mid, L.high), 0.00048, 0.32, 1500], [cloudLo, L.low, 0.0011, 0.5, 850]];
+  for (const [mesh, cover, scale, stretch, y] of layers) {
+    const u = mesh.material.uniforms, c = cover / 100;
+    u.uScaleA.value = u.uScaleB.value = scale; u.uStretchA.value = u.uStretchB.value = stretch;
+    u.uCovA.value = u.uCovB.value = 0.92 - 0.7 * c; u.uMix.value = 0;
+    u.uOpacity.value = 0.55 + 0.45 * c; u.uThick.value = 0.6 + 1.2 * c + 0.4 * U.uRain.value;
+    u.uOffset.value.addScaledVector(U.uWind.value, cloudSpeed * dt);
+    mesh.position.y = y - (mesh === cloudLo ? 120 * U.uRain.value : 0);
+  }
+  U.uOvercast.value = Math.min(0.95, (L.low * 0.75 + L.mid * 0.35) / 100 + 0.4 * U.uRain.value);
+  const lowC = L.low / 100;
+  puffs.mesh.count = Math.round(puffs.mesh.userData.total * Math.min(1, lowC * 1.8) * (1 - 0.75 * Math.max(0, lowC - 0.6) / 0.4));
+  renderLivePanel(false);
+}
+let lastPanel = '';
+function renderLivePanel(force) {
+  if (!liveMode) { livePanel.hidden = true; return; }
+  livePanel.hidden = false;
+  let html;
+  if (!live.data) html = live.busy ? '正在取得基隆嶼的即時資料…' : (live.error || '尚無資料');
+  else {
+    const L = liveNow.ws === undefined ? readLive() : liveNow;
+    const upd = new Date(live.fetchedAt + 8 * 3600 * 1000);
+    const hhmm = `${String(upd.getUTCHours()).padStart(2, '0')}:${String(upd.getUTCMinutes()).padStart(2, '0')}`;
+    html = `<b>${codeName(L.code)}</b> · ${dirName(L.wd)}風 ${L.ws.toFixed(1)} m/s（陣風 ${L.wg.toFixed(1)}）<br>` +
+      `浪高 ${L.wh.toFixed(1)} m · 週期 ${L.wp.toFixed(1)} 秒 · ${dirName(L.wdir)}浪<br>` +
+      `雲量 低 ${Math.round(L.low)}% · 中 ${Math.round(L.mid)}% · 高 ${Math.round(L.high)}% · 雨 ${L.rain.toFixed(1)} mm/h<br>` +
+      `<small>${live.error ? live.error + ' · ' : ''}資料更新 ${hhmm}（每 6 小時）· 資料來源 <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a></small>`;
+  }
+  if (force || html !== lastPanel) { lastPanel = html; livePanel.innerHTML = html; }
+}
+function setLive(on) {
+  liveMode = on;
+  liveBtn.textContent = on ? '📡 即時海象：開' : '📡 即時海象：關';
+  for (const el of [slider, playBtn, speedSel, nextDayBtn, rerollBtn, stormBtn]) el.disabled = on;
+  clearInterval(live.timer);
+  if (on) {
+    if (!live.data || Date.now() - live.fetchedAt > LIVE_REFRESH_MS) fetchLive();
+    live.timer = setInterval(fetchLive, LIVE_REFRESH_MS);
+  } else if (stormMode) setStorm(false);
+  currentWeather = '';
+  renderLivePanel(true);
+  try { localStorage.setItem('keelung-live', on ? '1' : '0'); } catch (e) {}
+}
+
+// ---------- islands (height-field) ----------
+function rand(seed) { return () => (seed = (seed * 16807) % 2147483647) / 2147483647; }
+function makeNoise2D(seed) {
+  const r = rand(seed), P = new Float32Array(512);
+  for (let i = 0; i < 512; i++) P[i] = r();
+  const hv = (x, y) => P[(((x * 374761393) ^ (y * 668265263)) >>> 0) % 512];
+  return (x, y) => {
+    const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+    const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    const a = hv(xi, yi), b = hv(xi + 1, yi), c = hv(xi, yi + 1), d = hv(xi + 1, yi + 1);
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+  };
+}
+function fbm2(noise, x, y, oct = 5) {
+  let v = 0, a = 0.5;
+  for (let i = 0; i < oct; i++) { v += a * noise(x, y); x *= 2.03; y *= 2.03; a *= 0.5; }
+  return v;
+}
+
+function smooth(a, b, x) { const t = Math.min(Math.max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t); }
+
+// Generic height-field mesh: heightFn(x,z) -> {h, ...}, colorFn(sample, y, ny, x, z, outColor)
+function makeTerrain({ w, d, segW, segD, cx = 0, cz = 0, heightFn, colorFn }) {
+  const geo = new THREE.PlaneGeometry(w, d, segW, segD);
+  geo.rotateX(-Math.PI / 2);
+  geo.translate(cx, 0, cz);
+  const pos = geo.attributes.position, samples = [];
+  for (let i = 0; i < pos.count; i++) {
+    const s = heightFn(pos.getX(i), pos.getZ(i));
+    pos.setY(i, s.h); samples.push(s);
+  }
+  geo.computeVertexNormals();
+  const nrm = geo.attributes.normal, c = new THREE.Color(), colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    colorFn(samples[i], pos.getY(i), nrm.getY(i), pos.getX(i), pos.getZ(i), c);
+    colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0 }));
+}
+
+// ---- Keelung Islet: asymmetric volcanic pyramid ----
+// local axes: -x = west (long gentle slope, grassy shelf), +x = east (short steep slope), +z faces the viewer
+const ISLET_H = 80, PEAK_X = 60;
+const isletNoise = makeNoise2D(1337);
+// Shape follows the aerial photo: the summit sits near the east end; a long, narrow, lower tongue runs west,
+// ending in a flat terrace (old buildings / helipad). The long north shore is a low pebble beach,
+// the east end has tall sea cliffs, and a small harbour with a breakwater sits on the south shore.
+function isletHeight(x, z) {
+  const n = isletNoise;
+  const dx = x - PEAK_X;
+  const west = smooth(0, -200, dx);                       // 0 at the summit → 1 at the west tip
+  const zc = 10 * west;                                   // the tongue bends slightly south
+  const rx = dx < 0 ? 200 : 74, rz = 92 * (1 - 0.48 * west);
+  const zz = z - zc;
+  const warp = (fbm2(n, x * 0.012 + 3, z * 0.012 + 7, 3) - 0.5) * 0.2;
+  const dd = Math.sqrt((dx / rx) ** 2 + (zz / rz) ** 2) + warp;
+  const d = Math.sqrt(dd * dd + 0.005);                   // softly rounded summit
+  const ang = Math.atan2(zz / rz, dx / rx), ca = Math.cos(ang), sa = Math.sin(ang);
+  const rn = fbm2(n, ca * 3.4 + 50 + d * 0.6, sa * 3.4 + 50 - d * 0.4, 4);
+  const ridge = 1 - Math.abs(2 * rn - 1);                 // radial ridges & gullies
+  const north = smooth(0, -25, zz) * smooth(0.0, 0.25, west);
+  let h;
+  if (d < 1) {
+    h = ISLET_H * Math.pow(1 - d, 1.15) * (1 - 0.42 * west);
+    h += ISLET_H * 0.07 * Math.exp(-((zz / (rz * 0.4)) ** 2)) * west * smooth(1, 0.5, d);   // spine along the tongue
+    h += ISLET_H * 0.2 * (ridge - 0.75) * Math.sin(Math.PI * Math.min(d * 1.1, 1));
+    const cliffK = (dx > 0 ? 1.4 : 1) * (1 - 0.75 * north);                                  // tall east cliffs, low north shore
+    h += ISLET_H * (0.06 + 0.08 * ridge) * smooth(1.0, 0.86, d) * cliffK;
+    h += (fbm2(n, x * 0.09, z * 0.09, 3) - 0.5) * 5;
+  } else {
+    h = -6 - (d - 1) * 40;
+  }
+  // concave amphitheatre on the south face, between the harbour and the summit
+  const bx = (x - (PEAK_X - 18)) / 64, bz = (z - 66) / 74;
+  const br = Math.sqrt(bx * bx + bz * bz) + (fbm2(n, x * 0.04 + 31, z * 0.04 + 17, 3) - 0.5) * 0.3;
+  const bowl = smooth(1.0, 0.5, br) * smooth(-4, 14, z);
+  if (d < 1) {
+    const hollow = ISLET_H * Math.pow(1 - d, 3.0)
+      + ISLET_H * (0.05 + 0.08 * ridge) * smooth(1.0, 0.9, d)
+      + ISLET_H * 0.1 * (ridge - 0.75) * Math.sin(Math.PI * Math.min(d * 1.1, 1));
+    h = h + (Math.min(hollow, h) - h) * bowl * 0.95;
+    const rim = Math.exp(-((br - 1.02) ** 2) / 0.02) * smooth(0, 20, z) * smooth(0.1, 0.35, d) * (1 - smooth(0.8, 0.97, d));
+    h += ISLET_H * 0.13 * rim;
+  }
+  // flat, low terrace at the west end
+  const ax = (x + 88) / 58, az = (z - 16) / 30;
+  const ad = Math.sqrt(ax * ax + az * az) + (fbm2(n, x * 0.03, z * 0.03, 3) - 0.5) * 0.3;
+  let apron = 0;
+  if (ad < 1.05) {
+    const shelfH = 3 + 3 * smooth(1, 0.35, ad) + (fbm2(n, x * 0.1, z * 0.1, 2) - 0.5) * 1.5;
+    apron = smooth(1.05, 0.7, ad);
+    if (h > -4 || shelfH > h) h = h + (shelfH - h) * apron;
+  }
+  // harbour quay on the south shore
+  const qx = (x - 5) / 24, qz = (z - 70) / 13, qd = qx * qx + qz * qz;
+  let quay = 0;
+  if (qd < 1.6 && h > -2) { quay = smooth(1.6, 0.8, qd); h = h + (3.2 - h) * quay; }
+  return { h, d, ridge, apron, bowl, ad, quay, north };
+}
+// lighthouse lamp (flashes at night)
+const lampMat = new THREE.MeshStandardMaterial({ color: '#ffe9b0', emissive: '#ffcf70', emissiveIntensity: 0 });
+
+// rocks along the coastline — mostly the long north shore, a few further offshore (as in the aerial photo)
+const SHORE_ROCKS = (() => {
+  const r = rand(77), out = [];
+  for (let k = 0; k < 8000 && out.length < 24; k++) {
+    const x = -175 + r() * 330, z = -115 + r() * 230;
+    const far = out.length >= 18;
+    const smp = isletHeight(x, z);
+    if (smp.d < (far ? 1.18 : 1.0) || smp.d > (far ? 1.45 : 1.1) || smp.h > 0) continue;
+    if (x > -25 && x < 50 && z > 45) continue;                       // keep the harbour mouth clear
+    const zz = z - 10 * smooth(0, -200, x - PEAK_X);
+    if (zz > 0 && r() < 0.6) continue;
+    out.push([x, z, far ? 7 + r() * 5 : 3 + r() * 5, far ? 6 + r() * 6 : 2 + r() * 7]);
+  }
+  return out;
+})();
+
+// the sharp sea stack to the west
+const stackNoise = makeNoise2D(42);
+function stackHeight(x, z) {
+  const dx = x - 3;
+  const d = Math.sqrt((dx / (dx < 0 ? 15 : 8)) ** 2 + (z / 9) ** 2) + (fbm2(stackNoise, x * 0.15, z * 0.15, 3) - 0.5) * 0.25;
+  return { h: d < 1 ? 26 * Math.pow(1 - d, 1.6) + 3 * smooth(1, 0.85, d) + (fbm2(stackNoise, x * 0.4, z * 0.4, 2) - 0.5) * 2 : -5, d, ridge: 1, apron: 0, bowl: 0 };
+}
+
+// puffy cumulus sitting low on the horizon: many small puffs per cloud, flat bases, cauliflower tops
+const PUFF_NOISE = /* glsl */`
+float pH(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+float pN(vec3 p){
+  vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(pH(i), pH(i + vec3(1,0,0)), f.x), mix(pH(i + vec3(0,1,0)), pH(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(pH(i + vec3(0,0,1)), pH(i + vec3(1,0,1)), f.x), mix(pH(i + vec3(0,1,1)), pH(i + vec3(1,1,1)), f.x), f.y), f.z); }
+float pF(vec3 p){ float v = 0.0, a = 0.5; for (int i = 0; i < 4; i++){ v += a * pN(p); p *= 2.07; a *= 0.5; } return v; }
+`;
+const puffMat = new THREE.ShaderMaterial({
+  uniforms: U, fog: false,
+  vertexShader: /* glsl */`
+    uniform float uTime;
+    attribute float aBase;
+    varying vec3 vN; varying vec3 vW; varying float vH; varying float vR;
+    ` + PUFF_NOISE + /* glsl */`
+    void main(){
+      mat4 m = modelMatrix * instanceMatrix;
+      vec3 nW = normalize(mat3(m) * normal);
+      vec4 wp = m * vec4(position, 1.0);
+      float rad = length(instanceMatrix[0].xyz);
+      // billowy surface: push the sphere in/out with slowly drifting noise
+      wp.xyz += nW * (pF(wp.xyz * (2.2 / rad) + vec3(uTime * 0.03, 0.0, 0.0)) - 0.5) * rad * 0.45;
+      vH = clamp((wp.y - aBase) / (rad * 2.2), 0.0, 1.0);
+      wp.y = max(wp.y, aBase);                                   // flat cloud base
+      vN = nW; vW = wp.xyz; vR = rad;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: GLSL_COMMON + PUFF_NOISE + /* glsl */`
+    varying vec3 vN; varying vec3 vW; varying float vH; varying float vR;
+    void main(){
+      vec3 toC = cameraPosition - vW; float dist = length(toC); vec3 V = toC / dist;
+      // fine fluffy detail: bump the normal with a small-scale noise gradient
+      vec3 q = vW * (4.0 / vR) + vec3(uTime * 0.04, 0.0, 0.0);
+      float e = 0.35, b0 = pF(q);
+      vec3 grad = vec3(pF(q + vec3(e, 0, 0)) - b0, pF(q + vec3(0, e, 0)) - b0, pF(q + vec3(0, 0, e)) - b0) / e;
+      vec3 n = normalize(normalize(vN) - grad * 0.55);
+      float wrap = dot(n, uSunDir) * 0.5 + 0.5;
+      float k = mix(0.5, smoothstep(0.15, 0.95, wrap), uSunVis);
+      vec3 col = mix(uCloudShade, uCloudLit, k);
+      col *= mix(0.72, 1.0, smoothstep(0.0, 0.45, vH));          // shaded underside
+      col *= 0.92 + 0.16 * b0;                                    // soft mottling
+      col *= (1.0 - 0.3 * uOvercast) * (1.0 - 0.6 * uOvercast * uOvercast);   // storm clouds go dark
+      col += mix(uHorizon, uZenith, n.y * 0.5 + 0.5) * 0.22;      // sky bounce
+      float ndv = max(dot(n, V), 0.0);
+      float rim = pow(1.0 - ndv, 3.0);
+      float back = pow(max(dot(-V, uSunDir), 0.0) * 0.5 + 0.5, 2.0);
+      col += uSunColor * rim * back * (0.45 + 1.2 * uGlow) * uSunVis;   // glowing silver edges
+      col += vec3(0.8, 0.85, 1.0) * uFlash * 0.7;
+      vec3 skyBehind = skyCol(normalize(-V));
+      col = mix(col, skyBehind, (1.0 - smoothstep(0.0, 0.45, ndv)) * 0.45);   // wispy, soft silhouettes
+      vec3 hz = skyCol(normalize(vec3(-V.x, 0.03, -V.z)));
+      col = mix(col, hz, smoothstep(1800.0, 9000.0, dist) * 0.6);
+      gl_FragColor = vec4(col, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`,
+});
+const puffs = (() => {
+  const r = rand(909), list = [];
+  for (let c = 0; c < 34; c++) {
+    const ang = r() * Math.PI * 2, dist = 2300 + r() * 4500;
+    const cx = Math.cos(ang) * dist, cz = Math.sin(ang) * dist;
+    const R = 140 + r() * 220, base = 90 + r() * 240;
+    const len = R * (1.6 + r() * 1.2), wid = R * (0.7 + r() * 0.4);
+    const rot = r() * Math.PI, ca = Math.cos(rot), sa = Math.sin(rot);
+    const place = (u, w, y, rad) => list.push([cx + ca * u - sa * w, y, cz + sa * u + ca * w, rad, base]);
+    const prof = (u) => Math.max(0, 1 - (2 * Math.abs(u) / len) ** 2);   // tallest in the middle
+    const nCore = 7 + Math.floor(r() * 4);
+    for (let i = 0; i < nCore; i++) {                                   // body
+      const u = (i / (nCore - 1) - 0.5) * len, rad = R * (0.3 + 0.28 * prof(u)) * (0.85 + r() * 0.3);
+      place(u, (r() - 0.5) * wid * 0.6, base + rad * 0.55, rad);
+    }
+    const nTop = 6 + Math.floor(r() * 7);
+    for (let i = 0; i < nTop; i++) {                                    // cauliflower towers
+      const u = (r() - 0.5) * len * 0.7, rad = R * (0.16 + 0.2 * prof(u)) * (0.8 + r() * 0.4);
+      place(u, (r() - 0.5) * wid * 0.5, base + R * (0.4 + 0.5 * prof(u)) + rad * 0.3, rad);
+    }
+    const nSmall = 8 + Math.floor(r() * 8);
+    for (let i = 0; i < nSmall; i++) {                                  // little puffs around the edges
+      const u = (r() - 0.5) * len * 1.05, rad = R * (0.09 + 0.12 * r());
+      place(u, (r() < 0.5 ? -1 : 1) * wid * (0.25 + 0.2 * r()), base + rad * 0.6 + r() * R * 0.4 * prof(u), rad);
+    }
+  }
+  const geo = new THREE.IcosahedronGeometry(1, 3);
+  const aBase = new Float32Array(list.length);
+  const mesh = new THREE.InstancedMesh(geo, puffMat, list.length);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), ps = new THREE.Vector3();
+  list.forEach(([x, y, z, rad, b], i) => {
+    m.compose(ps.set(x, y, z), q, sc.set(rad, rad * 0.85, rad)); mesh.setMatrixAt(i, m); aBase[i] = b;
+  });
+  geo.setAttribute('aBase', new THREE.InstancedBufferAttribute(aBase, 1));
+  mesh.userData.total = list.length;
+  mesh.frustumCulled = false;
+  mesh.renderOrder = -6;
+  const group = new THREE.Group();
+  group.position.set(ISLAND_POS.x, 0, ISLAND_POS.z);
+  group.add(mesh);
+  scene.add(group);
+  return { group, mesh };
+})();
+
+
+// ---------- casual-game diorama style: terraced islet, clay cliffs, sand ring ----------
+const toyWorld = new THREE.Group();
+scene.add(toyWorld);
+const TOY = {
+  grass: new THREE.Color('#a3dc52'), grassB: new THREE.Color('#8ccd44'), grassC: new THREE.Color('#b9e766'),
+  clay: new THREE.Color('#e5925c'), clayDark: new THREE.Color('#cc7444'), sand: new THREE.Color('#f7e8c0'),
+  sandWet: new THREE.Color('#e3cb96'), lip: new THREE.Color('#f0a874'),
+};
+function terraceStep(h, step) { const k = Math.floor(h / step), f = h / step - k; return step * (k + smooth(0.78, 1.0, f)); }
+const toyNoise = makeNoise2D(808);
+function toyHeight(x, z) {
+  const s = isletHeight(x, z);
+  const s2 = isletHeight(PEAK_X + (x - PEAK_X) * 1.09, z * 1.09);          // land sits a little inside the beach
+  const beachM = Math.max(smooth(1.14, 1.04, s.d), smooth(1.22, 1.0, s.ad));
+  const beachH = -30 + 31.6 * smooth(0, 1, beachM);                     // steep drop-off so storm troughs never expose the sea floor
+  const land = smooth(2.0, 3.6, s2.h);
+  const top = 7.5 + terraceStep(Math.max(s2.h - 4, 0), 13);
+  return { h: Math.max(beachH, beachH + (top - beachH) * land), land };
+}
+function toyColor(smp, y, ny, x, z, c) {
+  const v = fbm2(toyNoise, x * 0.05, z * 0.05, 3);
+  if (smp.land < 0.5 && y < 2.4) {                                       // beach
+    c.copy(TOY.sandWet).lerp(TOY.sand, smooth(0.2, 1.4, y));
+  } else if (ny < 0.6) {                                                // clay cliff with soft strata
+    const band = 0.5 + 0.5 * Math.sin(y * 0.85 + v * 4);
+    c.copy(TOY.clay).lerp(TOY.clayDark, band * 0.55 * smooth(0.1, 0.5, 1 - ny));
+    c.lerp(TOY.lip, smooth(0.45, 0.6, ny) * 0.6);
+  } else {                                                              // grass top
+    c.copy(TOY.grassB).lerp(TOY.grass, smooth(0.3, 0.6, v)).lerp(TOY.grassC, smooth(0.6, 0.8, v));
+    c.lerp(TOY.lip, (1 - smooth(0.6, 0.8, ny)) * 0.5);
+  }
+}
+const toyIslet = makeTerrain({ w: 350, d: 250, segW: 233, segD: 167, cx: -8, heightFn: toyHeight, colorFn: toyColor });
+toyIslet.material.roughness = 0.95;
+toyIslet.castShadow = toyIslet.receiveShadow = true;
+toyIslet.position.copy(ISLAND_POS);
+toyWorld.add(toyIslet);
+
+const toyStack = makeTerrain({
+  w: 44, d: 36, segW: 88, segD: 72,
+  heightFn: (x, z) => {
+    const s = stackHeight(x, z);
+    const beachM = smooth(1.25, 1.05, s.d);
+    const beachH = -30 + 31.6 * beachM, land = smooth(1.0, 3.0, s.h);
+    return { h: Math.max(beachH, beachH + (5 + terraceStep(Math.max(s.h - 2, 0), 8) - beachH) * land), land };
+  },
+  colorFn: toyColor,
+});
+toyStack.castShadow = toyStack.receiveShadow = true;
+toyStack.position.set(-430, 0, -860);
+toyWorld.add(toyStack);
+
+// props: palms, round bushes, smooth rocks — all instanced (a handful of draw calls instead of ~900)
+{
+  const r = rand(4242);
+  const trunkMat = new THREE.MeshStandardMaterial({ color: '#b07a4a', roughness: 0.9 });
+  const leafMats = ['#4fb648', '#3fa040', '#5cc452'].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.85 }));
+  const bushMats = ['#3e9e47', '#4daf4f', '#5dbb55'].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 }));
+  const rockMat = new THREE.MeshStandardMaterial({ color: '#b9bcbd', roughness: 0.8 });
+  const addSway = (mat, amp) => {
+    mat.onBeforeCompile = (sh) => {
+      sh.uniforms.uTime = U.uTime; sh.uniforms.uStorm = U.uGale; sh.uniforms.uWind = U.uWind; sh.uniforms.uSwayAmp = { value: amp };
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nuniform float uTime, uStorm, uSwayAmp;\nuniform vec2 uWind;')
+        .replace('#include <project_vertex>', `vec4 mvPosition = vec4( transformed, 1.0 );
+          #ifdef USE_INSTANCING
+            mvPosition = instanceMatrix * mvPosition;
+          #endif
+          float sw = sin(uTime * 2.6 + mvPosition.x * 0.08 + mvPosition.z * 0.05) * 0.6 + sin(uTime * 5.3 + mvPosition.x * 0.3) * 0.25;
+          mvPosition.xz += uWind * (0.7 + sw) * (0.25 + uStorm) * uStorm * uSwayAmp;   // uStorm here = wind strength (see uGale)
+          mvPosition = modelViewMatrix * mvPosition;
+          gl_Position = projectionMatrix * mvPosition;`);
+    };
+  };
+  leafMats.forEach(m => addSway(m, 1.4));
+  bushMats.forEach(m => addSway(m, 0.45));
+  const trunkGeo = new THREE.CylinderGeometry(0.5, 0.8, 1, 7, 1);
+  const leafGeo = new THREE.SphereGeometry(1, 8, 5);
+  const bushGeo = new THREE.IcosahedronGeometry(1, 1);
+  const rockGeo = new THREE.DodecahedronGeometry(1, 0);
+  const batches = new Map();
+  const add = (geo, mat, m) => {
+    const k = geo.uuid + mat.uuid;
+    if (!batches.has(k)) batches.set(k, { geo, mat, list: [] });
+    batches.get(k).list.push(m);
+  };
+  const _q = new THREE.Quaternion(), _e = new THREE.Euler(), _p = new THREE.Vector3(), _s = new THREE.Vector3();
+  const mat4 = (px, py, pz, rx, ry, rz, sx, sy, sz) =>
+    new THREE.Matrix4().compose(_p.set(px, py, pz), _q.setFromEuler(_e.set(rx, ry, rz)), _s.set(sx, sy, sz));
+  const flatAround = (x, z, rad) => {
+    const h = toyHeight(x, z).h;
+    for (const [a, b] of [[rad, 0], [-rad, 0], [0, rad], [0, -rad], [rad * 0.7, rad * 0.7], [-rad * 0.7, -rad * 0.7]])
+      if (Math.abs(toyHeight(x + a, z + b).h - h) > 0.8) return null;
+    return h;
+  };
+  function palm(x, y, z, sc) {
+    const G = mat4(x, y, z, 0, r() * Math.PI * 2, 0, sc, sc, sc);
+    const lean = (r() - 0.5) * 0.5, H = 11;
+    for (let k = 0; k < 4; k++)
+      add(trunkGeo, trunkMat, G.clone().multiply(mat4(lean * k * k * 0.5, H / 8 + k * H / 4, 0, 0, 0, 0, 1 - k * 0.12, H / 4, 1 - k * 0.12)));
+    const lm = leafMats[Math.floor(r() * leafMats.length)], topX = lean * 4.5;
+    for (let k = 0; k < 7; k++) {
+      const a = (k / 7) * Math.PI * 2 + r() * 0.3;
+      add(leafGeo, lm, G.clone().multiply(mat4(topX + Math.cos(a) * 3.6, H - 0.3, Math.sin(a) * 3.6, 0, -a, -0.35, 4.6, 0.35, 1.3)));
+    }
+  }
+  let palms = 0, bushes = 0, rocks = 0;
+  for (let k = 0; k < 4000 && (palms < 38 || bushes < 150 || rocks < 28); k++) {
+    const x = -170 + r() * 320, z = -110 + r() * 220;
+    const smp = toyHeight(x, z);
+    if (smp.h < 0.8) continue;
+    if (x > -30 && x < 50 && z > 50) continue;                       // keep the harbour clear
+    const beach = smp.land < 0.5;
+    const h = flatAround(x, z, beach ? 2.5 : 5);
+    if (h === null) continue;
+    if (beach) {
+      if (rocks < 28 && r() < 0.35) {
+        const sc = 1.8 + r() * 3.5;
+        add(rockGeo, rockMat, mat4(x, h + sc * 0.3, z, 0, r() * 6, 0, sc * 1.3, sc * 0.8, sc)); rocks++;
+      } else if (palms < 38 && r() < 0.3) { palm(x, h, z, 0.8 + r() * 0.4); palms++; }
+    } else if (bushes < 150 && r() < 0.6) {
+      const bm = bushMats[Math.floor(r() * bushMats.length)];
+      for (let j = 0; j < 3; j++) {
+        const sc = 2 + r() * 2.2;
+        add(bushGeo, bm, mat4(x + (r() - 0.5) * 4, h + sc * 0.5, z + (r() - 0.5) * 4, 0, r() * 6, 0, sc, sc * 0.8, sc));
+      }
+      bushes++;
+    } else if (palms < 38 && r() < 0.25) { palm(x, h, z, 0.9 + r() * 0.5); palms++; }
+  }
+  for (const [x, z, w, hgt] of SHORE_ROCKS) {                           // smooth boulders out in the water
+    add(rockGeo, rockMat, mat4(x, hgt * 0.15, z, 0, r() * 6, 0, w * 0.9, hgt * 0.7 + 1.5, w * 0.8));
+  }
+  const props = new THREE.Group();
+  props.position.copy(ISLAND_POS);
+  for (const { geo, mat, list } of batches.values()) {
+    const im = new THREE.InstancedMesh(geo, mat, list.length);
+    list.forEach((m, i) => im.setMatrixAt(i, m));
+    im.castShadow = im.receiveShadow = true;
+    props.add(im);
+  }
+  // lighthouse on the top terrace
+  const topH = toyHeight(PEAK_X, 0).h;
+  const lh = new THREE.Group();
+  const white = new THREE.MeshStandardMaterial({ color: '#fbf7ee', roughness: 0.7 });
+  const red = new THREE.MeshStandardMaterial({ color: '#e0503f', roughness: 0.7 });
+  const shadowy = (m) => { m.castShadow = true; m.receiveShadow = true; return m; };
+  const body = shadowy(new THREE.Mesh(new THREE.CylinderGeometry(2.2, 3, 12, 16), white)); body.position.y = 6;
+  const stripe = shadowy(new THREE.Mesh(new THREE.CylinderGeometry(2.55, 2.65, 2.2, 16), red)); stripe.position.y = 6.5;
+  const lamp = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 1.7, 2.2, 12), lampMat); lamp.position.y = 13.1;
+  const roof = shadowy(new THREE.Mesh(new THREE.ConeGeometry(2.6, 2.8, 16), red)); roof.position.y = 15.6;
+  lh.add(body, stripe, lamp, roof);
+  lh.position.set(PEAK_X, topH, 0);
+  props.add(lh);
+  toyWorld.add(props);
+}
+
+// harbour (shared by every style) and the little buildings on the west terrace (per style, sitting on that style's ground)
+const harbor = new THREE.Group();
+harbor.position.copy(ISLAND_POS);
+{
+  const concrete = new THREE.MeshStandardMaterial({ color: '#d6d1c6', roughness: 0.92 });
+  for (const [x, y, z, w, h, d] of [[-2, 1.0, 100, 7, 4, 42], [17, 1.0, 119, 45, 4, 7], [30, 0.8, 94, 5, 3.4, 20]]) {
+    const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), concrete);
+    b.position.set(x, y, z); b.castShadow = b.receiveShadow = true; harbor.add(b);
+  }
+  const hull = new THREE.MeshStandardMaterial({ color: '#f4f1ea', roughness: 0.6 });
+  for (const [x, z, ry] of [[12, 104, 0.2], [20, 100, -0.3]]) {          // two small boats in the basin
+    const boat = new THREE.Mesh(new THREE.BoxGeometry(3, 1.4, 8), hull);
+    boat.position.set(x, 0.4, z); boat.rotation.y = ry; harbor.add(boat);
+  }
+}
+scene.add(harbor);
+function makeBuildings(groundFn, roofColor, shadows) {
+  const g = new THREE.Group();
+  g.position.copy(ISLAND_POS);
+  const wall = new THREE.MeshStandardMaterial({ color: '#efe9dc', roughness: 0.85 });
+  const roof = new THREE.MeshStandardMaterial({ color: roofColor, roughness: 0.8 });
+  for (const [x, z, w, d, ry] of [[-112, 12, 9, 6, 0.1], [-98, 26, 7, 5, -0.2], [-82, 8, 10, 6, 0.05], [-70, 24, 6, 6, 0.3], [-122, 28, 6, 5, 0]]) {
+    const y = groundFn(x, z).h;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(w, 4, d), wall); body.position.set(x, y + 2, z); body.rotation.y = ry;
+    const top = new THREE.Mesh(new THREE.BoxGeometry(w + 0.8, 0.8, d + 0.8), roof); top.position.set(x, y + 4.4, z); top.rotation.y = ry;
+    body.castShadow = top.castShadow = shadows; body.receiveShadow = shadows;
+    g.add(body, top);
+  }
+  const yH = groundFn(-132, 14).h;                                     // helipad
+  const pad = new THREE.Mesh(new THREE.CylinderGeometry(7, 7, 0.4, 28), new THREE.MeshStandardMaterial({ color: '#8d9196', roughness: 0.9 }));
+  pad.position.set(-132, yH + 0.2, 14); pad.receiveShadow = shadows; g.add(pad);
+  scene.add(g);
+  return g;
+}
+const buildings = makeBuildings(toyHeight, '#e0703f', true);
+
+// distance-to-shore map (metres) for foam lines and shallow-water colour: R = rocky islet, G = diorama beach
+const SHORE = (() => {
+  const x0 = -720, z0 = -1100, W = 480, H = 304, cell = 2.5;     // covers islet + sea stack + 255 m of sea around them
+  const INF = 1e9, dR = new Float32Array(W * H), dG = new Float32Array(W * H);
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    const wx = x0 + (i + 0.5) * cell, wz = z0 + (j + 0.5) * cell, k = j * W + i;
+    const lx = wx - ISLAND_POS.x, lz = wz - ISLAND_POS.z, sx = wx + 430, sz = wz + 860;
+    let real = false, toy = false;
+    if (((lx - 0) / 230) ** 2 + (lz / 125) ** 2 < 1) {
+      real = isletHeight(lx, lz).h > 0.5;
+      toy = real || toyHeight(lx, lz).h > 0.3;
+    }
+    if (Math.abs(sx) < 26 && Math.abs(sz) < 22) {
+      const st = stackHeight(sx, sz);
+      real = real || st.h > 0.5; toy = toy || st.d < 1.2;
+    }
+    dR[k] = real ? 0 : INF; dG[k] = toy ? 0 : INF;
+  }
+  const chamfer = (D) => {
+    const S = Math.SQRT2;
+    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+      const k = j * W + i; let v = D[k];
+      if (i > 0) v = Math.min(v, D[k - 1] + 1);
+      if (j > 0) { v = Math.min(v, D[k - W] + 1); if (i > 0) v = Math.min(v, D[k - W - 1] + S); if (i < W - 1) v = Math.min(v, D[k - W + 1] + S); }
+      D[k] = v;
+    }
+    for (let j = H - 1; j >= 0; j--) for (let i = W - 1; i >= 0; i--) {
+      const k = j * W + i; let v = D[k];
+      if (i < W - 1) v = Math.min(v, D[k + 1] + 1);
+      if (j < H - 1) { v = Math.min(v, D[k + W] + 1); if (i < W - 1) v = Math.min(v, D[k + W + 1] + S); if (i > 0) v = Math.min(v, D[k + W - 1] + S); }
+      D[k] = v;
+    }
+  };
+  chamfer(dR); chamfer(dG);
+  const data = new Uint8Array(W * H * 4);
+  for (let k = 0; k < W * H; k++) {
+    data[k * 4] = Math.min(255, dR[k] * cell); data[k * 4 + 1] = Math.min(255, dG[k] * cell); data[k * 4 + 3] = 255;
+  }
+  const tex = new THREE.DataTexture(data, W, H, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.magFilter = tex.minFilter = THREE.LinearFilter; tex.needsUpdate = true;
+  U.uShore.value = tex;
+  U.uShoreRect.value.set(x0, z0, W * cell, H * cell);
+  return tex;
+})();
+
+
+// ---------- lights ----------
+const sunLight = new THREE.DirectionalLight(0xffffff, 1);
+const moonLight = new THREE.DirectionalLight(0x9fb4ff, 0.2);
+const hemi = new THREE.HemisphereLight(0xffffff, 0x101820, 0.5);
+const nightFill = new THREE.DirectionalLight(0x8fb0ff, 0);   // soft fill from the viewer's side (warm by day, moonlit by night)
+scene.add(sunLight, sunLight.target, moonLight, moonLight.target, hemi, nightFill, nightFill.target);
+sunLight.target.position.copy(ISLAND_POS);
+moonLight.target.position.copy(ISLAND_POS);
+
+// ---------- palette keyed on sun elevation ----------
+const KEYS = [
+  { h: -1.0,  zen: '#010309', hor: '#060b1c', sun: '#ff5a1a', lit: '#151c2c', shade: '#05070e' },
+  { h: -0.22, zen: '#020617', hor: '#0b1530', sun: '#ff5a1a', lit: '#1b2338', shade: '#070a16' },
+  { h: -0.09, zen: '#121a45', hor: '#5a3460', sun: '#ff4a2a', lit: '#6a3a5a', shade: '#1a1830' },
+  { h: -0.025, zen: '#22306a', hor: '#d8583a', sun: '#ff5a20', lit: '#ff6a4a', shade: '#3a2040' },
+  { h: 0.03,  zen: '#34569a', hor: '#ff8a3a', sun: '#ff6a1a', lit: '#ffa050', shade: '#6a3050' },
+  { h: 0.12,  zen: '#3c74c2', hor: '#f4b47a', sun: '#ffb060', lit: '#ffe0b8', shade: '#8a7a86' },
+  { h: 0.3,   zen: '#2f6dcc', hor: '#b8d6ee', sun: '#fff0d4', lit: '#ffffff', shade: '#a2adbf' },
+  { h: 1.0,   zen: '#1d5cc6', hor: '#a6cbe8', sun: '#fffaf0', lit: '#ffffff', shade: '#b4bfd0' },
+].map(k => ({ h: k.h, zen: new THREE.Color(k.zen), hor: new THREE.Color(k.hor), sun: new THREE.Color(k.sun),
+  lit: new THREE.Color(k.lit), shade: new THREE.Color(k.shade) }));
+
+function samplePalette(h) {
+  let i = 0;
+  while (i < KEYS.length - 2 && h > KEYS[i + 1].h) i++;
+  const a = KEYS[i], b = KEYS[i + 1];
+  const t = smooth(0, 1, Math.min(Math.max((h - a.h) / (b.h - a.h), 0), 1));
+  U.uZenith.value.copy(a.zen).lerp(b.zen, t);
+  U.uHorizon.value.copy(a.hor).lerp(b.hor, t);
+  U.uSunColor.value.copy(a.sun).lerp(b.sun, t);
+  U.uCloudLit.value.copy(a.lit).lerp(b.lit, t);
+  U.uCloudShade.value.copy(a.shade).lerp(b.shade, t);
+}
+
+
+// ---------- rain (only during storms): streaks in a box that follows the camera ----------
+const rain = (() => {
+  const N = 5000, seed = new Float32Array(N * 2 * 3), end = new Float32Array(N * 2);
+  for (let i = 0; i < N; i++) {
+    const a = Math.random(), b = Math.random(), c = Math.random();
+    for (let k = 0; k < 2; k++) { seed.set([a, b, c], (i * 2 + k) * 3); end[i * 2 + k] = k; }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 2 * 3), 3));
+  geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 3));
+  geo.setAttribute('aEnd', new THREE.BufferAttribute(end, 1));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uTime: U.uTime, uStorm: U.uGale, uRain: U.uRain, uWind: U.uWind, uNight: U.uNight, uFlash: U.uFlash, uCenter: { value: new THREE.Vector3() } },
+    transparent: true, depthWrite: false, fog: false,
+    vertexShader: /* glsl */`
+      attribute vec3 aSeed; attribute float aEnd;
+      uniform float uTime, uStorm, uRain; uniform vec2 uWind; uniform vec3 uCenter;
+      varying float vA;
+      void main(){
+        vec3 box = vec3(320.0, 220.0, 320.0);
+        vec3 vel = vec3(uWind.x * 28.0 * uStorm, -75.0 - 30.0 * aSeed.x, uWind.y * 28.0 * uStorm);
+        vec3 p = mod(aSeed * box + vel * uTime, box) - box * 0.5;
+        vec3 w = uCenter + p - normalize(vel) * aEnd * (3.0 + 2.0 * aSeed.z);
+        vA = (1.0 - aEnd * 0.8) * step(aSeed.z, uRain);
+        gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
+      }`,
+    fragmentShader: /* glsl */`
+      uniform float uNight, uFlash; varying float vA;
+      void main(){ gl_FragColor = vec4(vec3(0.8, 0.86, 0.94) * (1.0 - 0.7 * uNight + uFlash), 0.45 * vA); }`,
+  });
+  const lines = new THREE.LineSegments(geo, mat);
+  lines.frustumCulled = false;
+  lines.visible = false;
+  scene.add(lines);
+  return lines;
+})();
+
+// ---------- lightning ----------
+let flashT = 0, nextFlash = 4;
+let thunder = 0, fogK = 1;       // set by the weather (simulated or live)
+function updateLightning(dt) {
+  const S = thunder;
+  nextFlash -= dt;
+  if (S > 0.3 && nextFlash <= 0) { flashT = 0.55; nextFlash = 2.5 + Math.random() * 7 / S; }
+  if (flashT > 0) {
+    flashT -= dt;
+    const k = Math.max(flashT, 0) / 0.55;
+    U.uFlash.value = k * k * (0.55 + 0.45 * Math.abs(Math.sin(flashT * 70))) * S;
+  } else U.uFlash.value = 0;
+}
+
+// ---------- time of day ----------
+let hours = 5.5, dayNum = 0, playing = true, dayLength = 120;
+const FILL_NIGHT = new THREE.Color('#8fb0ff'), FILL_DAY = new THREE.Color('#fff1dc');
+{
+  const sc = sunLight.shadow.camera;
+  sc.left = -300; sc.right = 300; sc.top = 300; sc.bottom = -300; sc.near = 600; sc.far = 3600;
+  sunLight.shadow.mapSize.set(1024, 1024); sunLight.shadow.bias = -0.0004; sunLight.shadow.normalBias = 0.6; sunLight.shadow.radius = 4;
+}
+const NIGHT_SKY_FILL = new THREE.Color('#4a6aa8'), _fillUp = new THREE.Vector3(0, 400, 0);
+const WATER_BASE = new THREE.Color().setRGB(0.002, 0.008, 0.012, THREE.LinearSRGBColorSpace);
+
+function updateDay() {
+  const a = ((hours - 6) / 24) * Math.PI * 2;          // 06:00 → sunrise ahead, 18:00 → sunset behind
+  const sun = U.uSunDir.value.set(Math.sin(a) * 0.45 - 0.2, Math.sin(a) * 0.85, -Math.cos(a)).normalize();
+  U.uMoonDir.value.copy(sun).negate();
+  const sy = sun.y, my = -sy;
+
+  samplePalette(sy);
+  U.uSunVis.value = smooth(-0.06, 0.02, sy);
+  U.uMoonVis.value = smooth(-0.04, 0.06, my);
+  U.uNight.value = 1 - smooth(-0.25, -0.05, sy);
+  U.uGlow.value = Math.exp(-Math.pow((sy + 0.01) / 0.13, 2));
+  U.uWater.value.copy(U.uZenith.value).multiplyScalar(0.07).add(WATER_BASE);
+
+  sunLight.position.copy(sun).multiplyScalar(2000).add(ISLAND_POS);
+  sunLight.color.copy(U.uSunColor.value);
+  sunLight.intensity = 3.2 * smooth(-0.04, 0.2, sy) * (1 - 0.65 * U.uOvercast.value) * (1 - 0.55 * U.uStorm.value);
+  const wantShadow = sy > -0.02;
+  if (sunLight.castShadow !== wantShadow) { sunLight.castShadow = wantShadow; renderer.shadowMap.needsUpdate = true; }
+  if (wantShadow && (shadowTick++ % 10 === 0)) renderer.shadowMap.needsUpdate = true;
+  moonLight.position.copy(U.uMoonDir.value).multiplyScalar(2000).add(ISLAND_POS);
+  moonLight.intensity = 1.05 * smooth(-0.02, 0.2, my) * (1 - 0.6 * U.uStorm.value);
+  hemi.color.copy(U.uZenith.value);
+  hemi.color.lerp(NIGHT_SKY_FILL, U.uNight.value * 0.8);
+  nightFill.intensity = 1.1 * U.uNight.value + 0.8 * smooth(-0.05, 0.25, sy) * (1 - 0.4 * U.uStorm.value);
+  nightFill.color.copy(FILL_NIGHT).lerp(FILL_DAY, smooth(-0.1, 0.15, sy));
+  nightFill.position.copy(camera.position).add(_fillUp); nightFill.target.position.copy(ISLAND_POS);
+  hemi.groundColor.copy(U.uWater.value);
+  hemi.intensity = (0.25 + 1.6 * smooth(-0.15, 0.3, sy)) * (1 - 0.25 * U.uOvercast.value)
+    + 0.55 * U.uNight.value + 0.45 * smooth(-0.05, 0.3, sy) + 3.0 * U.uFlash.value;
+  scene.fog.color.copy(U.uHorizon.value).lerp(U.uSunColor.value, U.uGlow.value * 0.25);
+  scene.fog.density = 0.00035 * fogK;
+  const flash = Math.pow(Math.max(Math.sin(U.uTime.value * 1.6), 0), 6);   // lighthouse beacon
+  lampMat.emissiveIntensity = (1 - smooth(-0.1, 0.05, sy)) * (0.4 + 6 * flash);
+
+  const hh = Math.floor(hours), mm = Math.floor((hours - hh) * 60);
+  clockEl.textContent = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  slider.value = hours;
+}
+
+// ---------- UI ----------
+const clockEl = document.getElementById('clock');
+const slider = document.getElementById('time');
+const playBtn = document.getElementById('play');
+const speedSel = document.getElementById('speed');
+const weatherEl = document.getElementById('weather');
+const viewBtn = document.getElementById('view');
+let highView = false;
+function setHighView(on) {
+  highView = on;
+  const sph = new THREE.Spherical().setFromVector3(camera.position.clone().sub(controls.target));
+  if (on) { controls.minPolarAngle = 0.55; controls.maxDistance = 800; sph.phi = 0.95; sph.radius = Math.min(Math.max(sph.radius, 420), 620); }
+  else { controls.minPolarAngle = 1.1; controls.maxDistance = 1400; sph.phi = Math.PI / 2 - 0.08; }
+  camera.position.copy(controls.target).add(new THREE.Vector3().setFromSpherical(sph));
+  controls.update();
+  viewBtn.textContent = on ? '視角：俯視' : '視角：平視';
+}
+viewBtn.addEventListener('click', () => setHighView(!highView));
+const stormBtn = document.getElementById('storm');
+const setStorm = (on) => { stormMode = on; stormBtn.textContent = on ? '🌊 大風大浪：開' : '🌊 大風大浪：關'; currentWeather = ''; };
+stormBtn.addEventListener('click', () => setStorm(!stormMode));
+setStorm(stormMode);
+const nextDayBtn = document.getElementById('nextDay'), rerollBtn = document.getElementById('reroll');
+const liveBtn = document.getElementById('live'), livePanel = document.getElementById('livePanel');
+nextDayBtn.addEventListener('click', skipWeather);
+rerollBtn.addEventListener('click', () => {
+  weatherSeed = (Math.random() * 1e9) | 0; slotCache.clear(); currentWeather = '';
+});
+const setPlaying = p => { playing = p; playBtn.textContent = p ? '❚❚' : '▶'; playBtn.setAttribute('aria-label', p ? '暫停' : '播放'); };
+slider.addEventListener('input', () => { hours = parseFloat(slider.value); });
+playBtn.addEventListener('click', () => setPlaying(!playing));
+speedSel.addEventListener('change', () => { dayLength = parseFloat(speedSel.value); });
+addEventListener('keydown', e => { if (e.code === 'Space' && e.target.tagName !== 'SELECT') { e.preventDefault(); setPlaying(!playing); } });
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+renderer.toneMappingExposure = 1.0;
+setHighView(true);
+liveBtn.addEventListener('click', () => setLive(!liveMode));
+{
+  let on = new URLSearchParams(location.search).get('live');
+  if (on === null) { try { on = localStorage.getItem('keelung-live'); } catch (e) {} }
+  if (on === '1') setLive(true);
+}
+addEventListener('visibilitychange', () => {   // a tab left asleep for hours catches up when it wakes
+  if (liveMode && document.visibilityState === 'visible' && Date.now() - live.fetchedAt > LIVE_REFRESH_MS) fetchLive();
+});
+
+// ---------- loop ----------
+const clock = new THREE.Clock();
+const _rainFwd = new THREE.Vector3();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  U.uTime.value += dt;
+  if (liveMode) hours = taipeiHours();             // live mode follows the real clock in Taiwan
+  else if (playing) {
+    hours += dt * 24 / dayLength;
+    if (hours >= 24) { hours -= 24; dayNum++; }
+  }
+  updateWeather(dayNum * 24 + hours, dt);
+  updateLightning(dt);
+  updateDay();
+  sky.position.copy(camera.position);
+  rain.visible = U.uRain.value > 0.02;
+  if (rain.visible) {
+    camera.getWorldDirection(_rainFwd);
+    rain.material.uniforms.uCenter.value.copy(camera.position).addScaledVector(_rainFwd, 120);
+  }
+  puffs.group.rotation.y += dt * 0.004;
+  controls.update();
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>

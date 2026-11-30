@@ -1,0 +1,5 @@
+# Only the web page itself is published; reference photos, previews and tooling stay local.
+*
+!.gitignore
+!index.html
+!README.md
